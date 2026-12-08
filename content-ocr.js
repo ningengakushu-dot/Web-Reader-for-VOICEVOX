@@ -239,6 +239,8 @@ content.parts.ocr = {
                         if (chrome.runtime.lastError || !response || !response.success) {
                             const reason = chrome.runtime.lastError?.message || response?.error || "応答なし";
                             this.handleOcrStatus({ status: "error", message: `キャプチャに失敗しました: ${reason}` });
+                        } else if (response.cancelled) {
+                            this.handleOcrStatus({ status: "done" });
                         } else {
                             this.showOcrToast("文字認識中...");
                             this.armOcrStallWatchdog();
