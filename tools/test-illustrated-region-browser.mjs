@@ -1,0 +1,188 @@
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+
+const root = fileURLToPath(new URL("../", import.meta.url));
+const { chromium } = createRequire(new URL("./ocr-e2e/package.json", import.meta.url))("playwright-core");
+const engine = new URL("http://127.0.0.1:50021");
+const engineVersion = await (await fetch(new URL("/version", engine))).json();
+const fixture = [
+    '<svg xmlns="http://www.w3.org/2000/svg" width="900" height="430" viewBox="0 0 900 430">',
+    '<rect width="900" height="430" fill="#fcfcfc"/>',
+    '<rect x="36" y="80" width="828" height="275" rx="28" fill="none" stroke="#303030" stroke-width="2"/>',
+    '<rect x="47" y="91" width="806" height="60" rx="9" fill="#303030"/>',
+    '<g fill="none" stroke="#111" stroke-width="4">',
+    '<ellipse cx="149" cy="214" rx="47" ry="34"/><ellipse cx="149" cy="214" rx="36" ry="25"/>',
+    '<path d="M125 225 149 196 174 225 M304 232 349 174 394 232 349 250Z"/>',
+    '<ellipse cx="349" cy="215" rx="19" ry="19"/><path d="M328 214h42"/>',
+    '<rect x="503" y="178" width="96" height="70" rx="17"/>',
+    '<circle cx="528" cy="214" r="9"/><circle cx="551" cy="214" r="9"/><circle cx="574" cy="214" r="9"/>',
+    '<path d="M706 243V207L751 176 796 207V243Z M724 231V211H775V231Z M751 211V231"/>',
+    '</g>',
+    '<g font-family="Yu Gothic, sans-serif" font-weight="bold" font-size="26" text-anchor="middle" fill="#141414">',
+    '<text x="450" y="130" font-size="30" fill="white">展示の案内</text>',
+    '<text x="149" y="294">入口</text><text x="349" y="294">音声案内</text>',
+    '<text x="551" y="294">展示室</text><text x="751" y="294">出口</text>',
+    '<text x="37" y="44" font-size="24" text-anchor="start">開館時間は午前九時です。</text>',
+    '<text x="37" y="399" font-size="24" text-anchor="start">お帰りの際は足元にご注意ください。</text>',
+    '</g></svg>'
+].join("");
+
+const headings = "展示の案内、入口、音声案内、展示室、出口";
+const bodyBefore = "開館時間は午前九時です。";
+const bodyAfter = "お帰りの際は足元にご注意ください。";
+const cases = [
+    { name: "panel with margins", rect: [11, 65, 890, 370], text: headings },
+    { name: "tight panel at 118%", rect: [29, 74, 875, 359], scale: 1.18, text: headings },
+    { name: "one icon and caption", rect: [92, 168, 204, 308], text: "入口" },
+    { name: "icon alone", rect: [90, 162, 208, 259], text: "" },
+    { name: "panel with surrounding text", rect: [0, 0, 900, 430],
+        text: bodyBefore + headings + "、" + bodyAfter, queries: [bodyBefore, headings + "、" + bodyAfter] },
+    { name: "stop during OCR", rect: [11, 65, 890, 370], stop: true },
+    { name: "cancel drag", rect: [11, 65, 890, 370], cancel: true }
+];
+
+const audioQueries = [];
+const server = createServer(async (req, res) => {
+    const url = new URL(req.url, "http://127.0.0.1");
+    try {
+        if (url.origin === engine.origin) {
+            let target;
+            if (url.pathname === "/version") target = new URL("/version", engine);
+            if (url.pathname === "/audio_query") target = new URL("/audio_query", engine);
+            if (url.pathname === "/synthesis") target = new URL("/synthesis", engine);
+            if (!target) return res.writeHead(404).end();
+            if (target.pathname === "/audio_query") {
+                const text = url.searchParams.get("text") ?? "";
+                audioQueries.push(text);
+                target.searchParams.set("text", text);
+            }
+            if (target.pathname !== "/version") {
+                target.searchParams.set("speaker", url.searchParams.get("speaker") ?? "1");
+            }
+            const chunks = [];
+            for await (const chunk of req) chunks.push(chunk);
+            const response = await fetch(target, {
+                method: target.pathname === "/version" ? "GET" : "POST",
+                headers: { "Content-Type": "application/json" },
+                body: chunks.length ? Buffer.concat(chunks) : undefined
+            });
+            res.writeHead(response.status, { "Content-Type": response.headers.get("content-type") });
+            return res.end(Buffer.from(await response.arrayBuffer()));
+        }
+        if (url.pathname === "/fixture.svg") return res.writeHead(200, { "Content-Type": "image/svg+xml" }).end(fixture);
+        if (url.pathname === "/fixture") {
+            const scale = url.searchParams.get("scale") === "1.18" ? 1.18 : 1;
+            const style = 'position:absolute;left:60px;top:65px;transform-origin:top left;transform:scale(' + scale + ')';
+            return res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" })
+                .end('<!doctype html><body style="margin:0;background:#fcfcfc"><img alt="" style="' + style + '" src="/fixture.svg">');
+        }
+        res.writeHead(204).end();
+    } catch {
+        res.writeHead(502).end();
+    }
+});
+
+async function until(check, name, ms = 65000) {
+    const deadline = Date.now() + ms;
+    while (Date.now() < deadline) {
+        const result = await check();
+        if (result) return result;
+        await new Promise(resolve => setTimeout(resolve, 35));
+    }
+    throw new Error("Timed out waiting for " + name);
+}
+
+let browser;
+try {
+    await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+    const port = server.address().port;
+    const loadViaCdp = process.env.OCR_LOAD_VIA_CDP === "1";
+    const extensionArgs = loadViaCdp ? ["--enable-unsafe-extension-debugging"]
+        : ["--disable-extensions-except=" + root, "--load-extension=" + root];
+    browser = await chromium.launchPersistentContext("", {
+        executablePath: process.env.OCR_CHROMIUM || chromium.executablePath(),
+        headless: process.env.OCR_HEADED !== "1",
+        ignoreDefaultArgs: loadViaCdp ? ["--disable-extensions", "--mute-audio"] : ["--mute-audio"],
+        viewport: { width: 1240, height: 800 },
+        deviceScaleFactor: 1,
+        args: [...extensionArgs, "--window-size=1260,920", "--autoplay-policy=no-user-gesture-required",
+            "--proxy-server=http://127.0.0.1:" + port, "--proxy-bypass-list=<-loopback>"]
+    });
+    if (loadViaCdp) {
+        const cdp = await browser.browser().newBrowserCDPSession();
+        const { id } = await cdp.send("Extensions.loadUnpacked", { path: root });
+        await cdp.detach();
+        const wake = await browser.newPage();
+        await wake.goto("chrome-extension://" + id + "/capture.html");
+        await wake.evaluate(() => chrome.runtime.sendMessage({ type: "CHECK_CONNECTION" }));
+        await wake.close();
+    }
+    const worker = browser.serviceWorkers()[0] || await browser.waitForEvent("serviceworker");
+    await worker.evaluate(async () => {
+        globalThis.illustrationTestEvents = [];
+        chrome.runtime.onMessage.addListener(message => {
+            if (["OCR_PROGRESS", "OCR_COMPLETE", "PLAYBACK_STARTED", "PLAYBACK_ENDED", "PLAYBACK_ERROR"]
+                .includes(message.type)) illustrationTestEvents.push(message);
+        });
+        await chrome.storage.local.set({ speakerId: 1 });
+    });
+    const readEvent = type => worker.evaluate(type => illustrationTestEvents.find(message => message.type === type), type);
+    const page = await browser.newPage();
+    for (const sample of cases) {
+        const scale = sample.scale ?? 1;
+        await page.goto("http://127.0.0.1:" + port + "/fixture?scale=" + scale);
+        await page.locator("img").evaluate(img => img.decode());
+        await page.bringToFront();
+        const tabId = await worker.evaluate(async url => {
+            illustrationTestEvents.length = 0;
+            const tab = (await chrome.tabs.query({})).find(item => item.url === url);
+            await startCaptureOcr(tab);
+            return tab.id;
+        }, page.url());
+        audioQueries.length = 0;
+        await page.locator("#vvradio-ocr-host").waitFor({ state: "attached" });
+        const [x0, y0, x1, y1] = sample.rect;
+        await page.mouse.move(60 + x0 * scale, 65 + y0 * scale);
+        await page.mouse.down();
+        await page.mouse.move(60 + x1 * scale, 65 + y1 * scale, { steps: 6 });
+        if (sample.cancel) await page.keyboard.press("Escape");
+        const started = performance.now();
+        await page.mouse.up();
+
+        if (sample.cancel) {
+            await page.locator("#vvradio-ocr-host").waitFor({ state: "detached" });
+            await page.waitForTimeout(500);
+            assert.equal(await readEvent("OCR_PROGRESS"), undefined);
+            assert.equal(await readEvent("OCR_COMPLETE"), undefined);
+        } else {
+            if (sample.stop) {
+                await until(() => readEvent("OCR_PROGRESS"), "OCR progress before stop");
+                const result = await worker.evaluate(async id => {
+                    const [execution] = await chrome.scripting.executeScript({
+                        target: { tabId: id },
+                        func: () => chrome.runtime.sendMessage({ type: "STOP_ALL" })
+                    });
+                    return execution.result;
+                }, tabId);
+                assert.equal(result.success, true);
+            }
+            const completed = await until(() => readEvent("OCR_COMPLETE"), sample.name + " OCR");
+            assert.equal(completed.text ?? "", sample.stop ? headings : sample.text, sample.name);
+            if (sample.text) {
+                await until(() => readEvent("PLAYBACK_ENDED"), sample.name + " playback");
+                assert.ok(await readEvent("PLAYBACK_STARTED"));
+            } else {
+                await page.waitForTimeout(400);
+                assert.equal(await readEvent("PLAYBACK_STARTED"), undefined);
+            }
+        }
+        assert.deepEqual(audioQueries, sample.queries ?? (sample.text ? [sample.text] : []), sample.name);
+        console.log(sample.name + ": passed (" + Math.round(performance.now() - started) + " ms)");
+    }
+    console.log("VOICEVOX " + engineVersion + ": drag, OCR input and playback checked");
+} finally {
+    await browser?.close();
+    await new Promise(resolve => server.close(resolve));
+}

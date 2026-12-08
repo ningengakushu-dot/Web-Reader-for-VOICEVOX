@@ -168,8 +168,10 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
         case "STOP_ALL":
             // 停止はそのタブで進行中の範囲OCRも取り消す（完了後に勝手に読み上げを始めない）。
-            invalidatePendingOcr(sender.tab?.id);
-            respondWith(enqueueVoiceOperation(stopOffscreenAudioIfPresent), sendResponse);
+            respondWith(Promise.all([
+                invalidatePendingOcr(sender.tab?.id),
+                enqueueVoiceOperation(stopOffscreenAudioIfPresent)
+            ]).then(([, stopped]) => stopped), sendResponse);
             return true;
 
         case "CAPTURE_OCR_REGION": {
@@ -180,7 +182,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
                 return false;
             }
             captureAndRecognizeRegion(request, tab, sender.documentId)
-                .then(() => sendResponse({ success: true }))
+                .then(started => sendResponse(started ? { success: true } : { success: true, cancelled: true }))
                 .catch((err) => {
                     if (err.code !== "CAPTURE_TARGET_CHANGED") {
                         console.warn("Background: 範囲OCRの開始に失敗:", err.message);
@@ -203,18 +205,17 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         case "OCR_COMPLETE": {
             // offscreen でのOCR完了。認識テキストを既存の読み上げパイプラインへ流す。
             const tabId = request.tabId ?? null;
-            // 選び直し・停止・別の読み上げ開始で古くなった要求の結果は使わない。
-            if (consumeStaleOcrCompletion(tabId, request.requestId)) return false;
-            if (request.error || !request.text) {
-                notifyTab(tabId, {
-                    type: "OCR_STATUS",
-                    status: "error",
-                    message: request.error || "文字を認識できませんでした。"
-                }, "OCRエラー通知の送信失敗");
-                return false;
-            }
-            // 宛先の保存完了後に読み上げを始め、開始通知の転送先を確実にする。
+            // 照合も音声キューの内側で行い、待ち時間中の停止や選び直しを反映する。
             enqueueVoiceOperation(async () => {
+                if (await consumeStaleOcrCompletion(tabId, request.requestId)) return;
+                if (request.error || !request.text) {
+                    notifyTab(tabId, {
+                        type: "OCR_STATUS",
+                        status: "error",
+                        message: request.error || "文字を認識できませんでした。"
+                    }, "OCRエラー通知の送信失敗");
+                    return;
+                }
                 await switchPlaybackTabTo(tabId);
                 notifyTab(tabId, { type: "OCR_STATUS", status: "done" });
                 await handleGenerateVoice(request.text, (res) => {

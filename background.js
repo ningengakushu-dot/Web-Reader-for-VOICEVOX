@@ -234,6 +234,7 @@ async function startCaptureOcr(tab) {
     const guard = createCaptureTargetGuard(tab);
     try {
         await guard.check();
+        void invalidatePendingOcr(tab.id);
         try {
             // 注入不可ページだけをタブ方式へ切り替える。後続の通信失敗では
             // フォールバックしない（オーバーレイと別タブの二重表示を防ぐ）。
@@ -308,26 +309,50 @@ async function startCaptureOcrInTab(tab, existingGuard) {
     }
 }
 
-// タブごとの「最新の範囲OCR要求」。OCRは数十秒かかることがあり、その間に利用者が
-// 別の範囲を選び直したり、テキスト選択の読み上げを始めたり、停止したりできる。
-// 古い要求の結果が後から届いて新しい読み上げを中断・上書きしないよう、要求に通し番号を
-// 付けて offscreen に往復させ、完了時に最新の番号と一致するものだけを読み上げる。
-//   値が番号: その番号の要求だけ有効 / null: 停止・別読み上げで無効化済み（結果は捨てる）
-// SW休止で失われた場合は照合できないので、その要求の結果は従来どおり受け付ける。
-let ocrRequestSeq = 0;
+// タブごとのOCR要求IDだけをstorage.sessionに保存する。SWが休止しても、
+// 停止・選び直し済みの要求を、遅れて届いた結果から再開しない。
+let ocrRequestSeq = Date.now() * 1000;
 const latestOcrRequestByTab = new Map();
-function invalidatePendingOcr(tabId) {
-    if (Number.isInteger(tabId) && latestOcrRequestByTab.has(tabId)) {
-        latestOcrRequestByTab.set(tabId, null);
+
+function ocrRequestKey(tabId) {
+    return "pendingRegionOcr:" + tabId;
+}
+
+async function invalidatePendingOcr(tabId) {
+    if (!Number.isInteger(tabId)) return;
+    latestOcrRequestByTab.set(tabId, null);
+    try {
+        await chrome.storage.session.remove(ocrRequestKey(tabId));
+    } catch {
+        // このSWの生存中はメモリ上で無効のまま扱う。
     }
 }
 
-// ページ内オーバーレイで選択された範囲をキャプチャし、offscreen にOCRを依頼する。
-// OCRの完了は offscreen からの OCR_COMPLETE メッセージで受け取り（イベント駆動）、
-// メッセージ応答チャネルを長時間保持しない（Service Worker の休止対策）。
+async function getLatestOcrRequest(tabId) {
+    if (latestOcrRequestByTab.has(tabId)) return latestOcrRequestByTab.get(tabId);
+    const key = ocrRequestKey(tabId);
+    try {
+        const stored = await chrome.storage.session.get(key);
+        // 読み込みの間に新規要求や停止を受けた場合は、そちらが最新。
+        return latestOcrRequestByTab.has(tabId) ? latestOcrRequestByTab.get(tabId) : stored[key];
+    } catch {
+        return latestOcrRequestByTab.get(tabId);
+    }
+}
+
+// OCR_COMPLETE はメッセージ応答チャネルを保持せず、要求IDだけを往復させる。
 async function captureAndRecognizeRegion(request, tab, documentId) {
     const guard = createCaptureTargetGuard(tab, documentId);
+    const requestId = ++ocrRequestSeq;
+    latestOcrRequestByTab.set(tab.id, requestId);
+    const isCurrent = () => latestOcrRequestByTab.get(tab.id) === requestId;
     try {
+        try {
+            await chrome.storage.session.set({ [ocrRequestKey(tab.id)]: requestId });
+        } catch {
+            // このSW内ではメモリ上の要求で照合できる。
+        }
+        if (!isCurrent()) return false;
         let dataUrl = await guard.capture();
         if (dataUrl.length > CAPTURE_MAX_DATAURL_LENGTH) {
             dataUrl = await reencodeCaptureAsJpeg(dataUrl);
@@ -337,8 +362,7 @@ async function captureAndRecognizeRegion(request, tab, documentId) {
         }
         await setupOffscreen();
         await guard.check();
-        const requestId = ++ocrRequestSeq;
-        latestOcrRequestByTab.set(tab.id, requestId);
+        if (!isCurrent()) return false;
         await sendToOffscreen({
             type: "OCR_RECOGNIZE",
             dataUrl,
@@ -347,22 +371,25 @@ async function captureAndRecognizeRegion(request, tab, documentId) {
             tabId: tab.id,
             requestId
         });
+        return isCurrent();
+    } catch (error) {
+        if (isCurrent()) await invalidatePendingOcr(tab.id);
+        else if (error.code !== "CAPTURE_TARGET_CHANGED") return false;
+        throw error;
     } finally {
         guard.dispose();
     }
 }
 
-// OCR_COMPLETE が今も有効な要求のものかを判定する。無効なら true を返して呼び出し側に
-// 捨てさせる。停止・別読み上げで無効化された場合は「文字認識中…」表示だけを片付ける
-// （より新しいOCRが進行中の場合はそのトーストを消さないよう何も通知しない）。
-function consumeStaleOcrCompletion(tabId, requestId) {
-    if (!Number.isInteger(requestId) || !latestOcrRequestByTab.has(tabId)) return false;
-    const latest = latestOcrRequestByTab.get(tabId);
+async function consumeStaleOcrCompletion(tabId, requestId) {
+    if (!Number.isInteger(requestId)) return false; // 旧offscreenとの互換
+    const restored = await getLatestOcrRequest(tabId);
+    const latest = latestOcrRequestByTab.has(tabId) ? latestOcrRequestByTab.get(tabId) : restored;
     if (latest === requestId) {
-        latestOcrRequestByTab.delete(tabId);
+        void invalidatePendingOcr(tabId);
         return false;
     }
-    // null は次の要求が来るまで残す（同じタブに複数の古い要求が並んでいても全て捨てる）。
+    // より新しいOCRが進行中なら、そのトーストには触れない。
     if (latest === null) notifyTab(tabId, { type: "OCR_STATUS", status: "done" });
     return true;
 }
@@ -498,6 +525,11 @@ async function handleShortcutRequest(tabId, source) {
 // アイコンとショートカットの双方で、選択があるフレーム自身に取得・読み上げさせる。
 async function dispatchToggleReading(tabId) {
     if (tabId == null) return;
+    if (Number.isInteger(await getLatestOcrRequest(tabId))) {
+        await invalidatePendingOcr(tabId);
+        notifyTab(tabId, { type: "OCR_STATUS", status: "done" });
+        return;
+    }
     // TOGGLE_READING は全フレームへ配信され、フォーカスを持つフレームのみが処理する。
     // 未注入のフレーム（フォーカス中の子フレーム等）が取りこぼされないよう、
     // 送信前に全フレームへ content.js を事前注入する。
@@ -626,7 +658,7 @@ async function stopPlaybackForTab(tabId) {
 // 手段が残らないため、鳴りっぱなしを防ぐ）。
 chrome.tabs.onRemoved.addListener((tabId) => {
     lastShortcut.delete(tabId);
-    latestOcrRequestByTab.delete(tabId);
+    void invalidatePendingOcr(tabId).finally(() => latestOcrRequestByTab.delete(tabId));
     stopPlaybackForTab(tabId);
 });
 
@@ -634,6 +666,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 // 再生を停止する。
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
     if (changeInfo.status !== "loading") return;
+    void invalidatePendingOcr(tabId);
     stopPlaybackForTab(tabId);
 });
 
@@ -865,8 +898,10 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
         case "STOP_ALL":
             // 停止はそのタブで進行中の範囲OCRも取り消す（完了後に勝手に読み上げを始めない）。
-            invalidatePendingOcr(sender.tab?.id);
-            respondWith(enqueueVoiceOperation(stopOffscreenAudioIfPresent), sendResponse);
+            respondWith(Promise.all([
+                invalidatePendingOcr(sender.tab?.id),
+                enqueueVoiceOperation(stopOffscreenAudioIfPresent)
+            ]).then(([, stopped]) => stopped), sendResponse);
             return true;
 
         case "CAPTURE_OCR_REGION": {
@@ -877,7 +912,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
                 return false;
             }
             captureAndRecognizeRegion(request, tab, sender.documentId)
-                .then(() => sendResponse({ success: true }))
+                .then(started => sendResponse(started ? { success: true } : { success: true, cancelled: true }))
                 .catch((err) => {
                     if (err.code !== "CAPTURE_TARGET_CHANGED") {
                         console.warn("Background: 範囲OCRの開始に失敗:", err.message);
@@ -900,18 +935,17 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         case "OCR_COMPLETE": {
             // offscreen でのOCR完了。認識テキストを既存の読み上げパイプラインへ流す。
             const tabId = request.tabId ?? null;
-            // 選び直し・停止・別の読み上げ開始で古くなった要求の結果は使わない。
-            if (consumeStaleOcrCompletion(tabId, request.requestId)) return false;
-            if (request.error || !request.text) {
-                notifyTab(tabId, {
-                    type: "OCR_STATUS",
-                    status: "error",
-                    message: request.error || "文字を認識できませんでした。"
-                }, "OCRエラー通知の送信失敗");
-                return false;
-            }
-            // 宛先の保存完了後に読み上げを始め、開始通知の転送先を確実にする。
+            // 照合も音声キューの内側で行い、待ち時間中の停止や選び直しを反映する。
             enqueueVoiceOperation(async () => {
+                if (await consumeStaleOcrCompletion(tabId, request.requestId)) return;
+                if (request.error || !request.text) {
+                    notifyTab(tabId, {
+                        type: "OCR_STATUS",
+                        status: "error",
+                        message: request.error || "文字を認識できませんでした。"
+                    }, "OCRエラー通知の送信失敗");
+                    return;
+                }
                 await switchPlaybackTabTo(tabId);
                 notifyTab(tabId, { type: "OCR_STATUS", status: "done" });
                 await handleGenerateVoice(request.text, (res) => {

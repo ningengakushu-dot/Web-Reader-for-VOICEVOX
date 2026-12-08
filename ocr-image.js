@@ -781,3 +781,302 @@ function pickOcrTextPatch(canvas, size) {
     return cropOcrCanvas(canvas, Math.min(bestX, Math.max(0, width - pw)),
         Math.min(bestY, Math.max(0, height - ph)), pw, ph, 1);
 }
+
+// A panel is only considered on a relatively small selection. Keep its pixel
+// analysis and its later recognition independent of the page segmentation mode.
+const OCR_ILLUSTRATION_MAX_AREA = 900_000;
+
+function getOcrIllustrationBands(mask, width, height) {
+    const bands = [];
+    for (let y = 0; y < height; y++) {
+        let left = width, right = 0, count = 0;
+        for (let x = 0; x < width; x++) {
+            if (mask[y * width + x] !== 1) continue;
+            left = Math.min(left, x);
+            right = x + 1;
+            count++;
+        }
+        if (count < 2) continue;
+        const band = bands.at(-1);
+        if (band && y - band.y1 <= 2) {
+            band.x0 = Math.min(band.x0, left);
+            band.x1 = Math.max(band.x1, right);
+            band.y1 = y + 1;
+        } else {
+            bands.push({ x0: left, x1: right, y0: y, y1: y + 1 });
+        }
+    }
+    return bands;
+}
+
+function getOcrIllustrationColumns(mask, stride, box, minGap) {
+    const columns = [];
+    for (let x = box.x0; x < box.x1; x++) {
+        let count = 0;
+        for (let y = box.y0; y < box.y1; y++) {
+            if (mask[y * stride + x] === 1) count++;
+        }
+        if (!count) continue;
+        const column = columns.at(-1);
+        if (column && x - column.x1 < minGap) column.x1 = x + 1;
+        else columns.push({ ...box, x0: x, x1: x + 1 });
+    }
+    return columns;
+}
+
+// A high-contrast heading can be printed on a solid banner. Identify the solid
+// fill by area, and treat the interior of the banner as a separate text band.
+function getOcrIllustrationBanners(mask, pixels, width, height) {
+    const spans = [];
+    for (let y = 0; y < height; y++) {
+        let count = 0, runStart = 0, left = 0, right = 0;
+        for (let x = 0; x < width; x++) {
+            if (mask[y * width + x]) {
+                count++;
+                if (x + 1 - runStart > right - left) {
+                    left = runStart;
+                    right = x + 1;
+                }
+            } else {
+                runStart = x + 1;
+            }
+        }
+        if (count < width * 0.55) continue;
+        const span = spans.at(-1);
+        if (span?.y1 === y) {
+            span.y1++;
+            if (right - left > span.x1 - span.x0) Object.assign(span, { x0: left, x1: right, sampleY: y });
+        } else {
+            spans.push({ x0: left, x1: right, y0: y, y1: y + 1, sampleY: y });
+        }
+    }
+    const banners = [];
+    for (const span of spans) {
+        const h = span.y1 - span.y0;
+        if (h < 12 || h > height * 0.38 || span.x1 - span.x0 < width * 0.55) continue;
+        const inset = Math.ceil(h * 0.25);
+        let x0 = width, x1 = 0, y0 = height, y1 = 0;
+        for (let y = span.y0 + 2; y < span.y1 - 2; y++) {
+            for (let x = span.x0 + inset; x < span.x1 - inset; x++) {
+                if (mask[y * width + x]) continue;
+                x0 = Math.min(x0, x);
+                x1 = Math.max(x1, x + 1);
+                y0 = Math.min(y0, y);
+                y1 = Math.max(y1, y + 1);
+            }
+        }
+        const validHeading = x1 - x0 >= 8 && y1 - y0 >= 7;
+        if (validHeading) {
+            const i = (span.sampleY * width + span.x0 + inset) * 4;
+            banners.push({ x0, x1, y0, y1, background: ocrPixelLuminance(pixels, i) });
+        }
+        // For projection only. Keep the source pixels for the heading crop.
+        for (let y = span.y0; y < span.y1; y++) {
+            mask.fill(0, y * width + span.x0, y * width + span.x1);
+        }
+    }
+    return banners;
+}
+
+function ocrPixelLuminance(pixels, at) {
+    return 0.299 * pixels[at] + 0.587 * pixels[at + 1] + 0.114 * pixels[at + 2];
+}
+
+function getOcrIllustrationComponents(mask, pixels, width, height) {
+    const queue = new Int32Array(mask.length);
+    const ids = new Int32Array(mask.length);
+    const pigments = new Uint8Array(mask.length);
+    for (let p = 0, i = 0; p < mask.length; p++, i += 4) {
+        if (!mask[p]) continue;
+        const r = pixels[i], g = pixels[i + 1], b = pixels[i + 2];
+        const max = Math.max(r, g, b);
+        // Channel order is stable along an antialiased stroke. It lets an
+        // outline continue past a crossing made with a different pigment.
+        pigments[p] = max - Math.min(r, g, b) < 8 ? 1 : max === r ? 2 : max === g ? 3 : 4;
+    }
+    const components = [];
+    for (let p = 0; p < mask.length; p++) {
+        if (!mask[p] || ids[p]) continue;
+        const id = components.length + 1;
+        const pigment = pigments[p];
+        let count = 1, x0 = width, x1 = 0, y0 = height, y1 = 0;
+        queue[0] = p;
+        ids[p] = id;
+        for (let i = 0; i < count; i++) {
+            const at = queue[i], x = at % width, y = Math.floor(at / width);
+            x0 = Math.min(x0, x);
+            x1 = Math.max(x1, x + 1);
+            y0 = Math.min(y0, y);
+            y1 = Math.max(y1, y + 1);
+            for (let ny = Math.max(0, y - 1); ny <= Math.min(height - 1, y + 1); ny++) {
+                for (let nx = Math.max(0, x - 1); nx <= Math.min(width - 1, x + 1); nx++) {
+                    const next = ny * width + nx;
+                    if (pigments[next] !== pigment || ids[next]) continue;
+                    ids[next] = id;
+                    queue[count++] = next;
+                }
+            }
+        }
+        components.push({ id, x0, x1, y0, y1, count });
+    }
+    return { components, ids };
+}
+
+function ocrIllustrationContains(outer, inner) {
+    return inner.x0 > outer.x0 && inner.x1 < outer.x1 && inner.y0 > outer.y0 && inner.y1 < outer.y1;
+}
+
+function removeOcrIllustrationOutlines(mask, ids, components, width, height) {
+    const outlines = new Set();
+    const frames = [];
+    for (const box of components) {
+        const w = box.x1 - box.x0, h = box.y1 - box.y0;
+        if (box.count > (w + h) * 8) continue;
+        const rule = (w >= width * 0.4 && w >= h * 8 && w >= 26)
+            || (h >= height * 0.45 && h >= w * 13 && h >= 26);
+        const frame = w >= width * 0.55 && h >= height * 0.32 && box.count <= w * h * 0.13
+            && components.some(shape => shape.y1 - shape.y0 >= h * 0.21
+                && ocrIllustrationContains(box, shape)
+                && components.some(label => label.count >= 12 && label.y0 >= shape.y1 + 4
+                    && label.y1 - label.y0 <= h * 0.24 && ocrIllustrationContains(box, label)));
+        // A crop can cut through a curved border that has no enclosed region
+        // left. Its thin stroke then touches two of the selection edges.
+        const cutFrame = w >= width * 0.28 && h >= 9 && box.count <= (w + h) * 2.25
+            && (box.x0 === 0 || box.x1 === width) && (box.y0 === 0 || box.y1 === height)
+            && w >= h * 1.7;
+        const corner = w <= 8 && h <= 4 && (box.x0 === 0 || box.x1 === width)
+            && (box.y0 === 0 || box.y1 === height);
+        if (frame) frames.push(box);
+        if (rule || frame || cutFrame || corner) outlines.add(box.id);
+    }
+    // A second outline may intersect the rectangle near its outer edges.
+    // Retain the inner ink and exclude the tall, thin segments outside it.
+    for (const box of components) {
+        const w = box.x1 - box.x0, h = box.y1 - box.y0;
+        if (box.count > (w + h) * 3) continue;
+        const outsideSide = h >= height * 0.28 && w <= h * 0.58;
+        const curvedCorner = w >= h * 1.7 && h >= 8;
+        if (frames.some(frame => {
+            if (outsideSide && box.y1 >= frame.y0 && box.y0 < frame.y1
+                && ((box.x0 < frame.x0 - 3 && Math.abs(box.x1 - frame.x0) <= 4)
+                    || (box.x1 > frame.x1 + 3 && Math.abs(box.x0 - frame.x1) <= 4))) return true;
+            return curvedCorner && Math.abs(box.y1 - frame.y1) <= 4
+                && w <= (frame.x1 - frame.x0) * 0.35
+                && (Math.abs(box.x0 - frame.x0) <= 4 || Math.abs(box.x1 - frame.x1) <= 4);
+        })) outlines.add(box.id);
+    }
+    for (let i = 0; i < mask.length; i++) {
+        if (!outlines.has(ids[i])) continue;
+        mask[i] = 2;
+        // Adjacent antialias pixels can have a different pigment than the
+        // frame core, especially after browser zoom or screenshot scaling.
+        const x = i % width, y = Math.floor(i / width);
+        for (let ny = Math.max(0, y - 1); ny <= Math.min(height - 1, y + 1); ny++) {
+            for (let nx = Math.max(0, x - 1); nx <= Math.min(width - 1, x + 1); nx++) {
+                const next = ny * width + nx;
+                if (mask[next]) mask[next] = 2;
+            }
+        }
+    }
+    return components.filter(box => !outlines.has(box.id));
+}
+
+function matchOcrIllustrationCaptions(mask, width, drawing, caption, components) {
+    const h = caption.y1 - caption.y0;
+    const dh = drawing.y1 - drawing.y0;
+    const gap = caption.y0 - drawing.y1;
+    if (h < 8 || dh < h * 1.7 || dh > h * 8 || gap < h * 0.32 || gap > h * 2.8) return null;
+    const labels = getOcrIllustrationColumns(mask, width, caption, h * 0.9);
+    const shapes = getOcrIllustrationColumns(mask, width, drawing, dh * 0.46);
+    if (!labels.length || labels.length > 10 || labels.length !== shapes.length) return null;
+    for (let i = 0; i < labels.length; i++) {
+        const label = labels[i], shape = shapes[i];
+        const labelWidth = label.x1 - label.x0;
+        const shapeWidth = shape.x1 - shape.x0;
+        const centerDistance = Math.abs(label.x1 + label.x0 - shape.x1 - shape.x0) / 2;
+        if (labelWidth < h || labelWidth > h * 12 || shapeWidth < dh * 0.48 || shapeWidth > dh * 2.5
+            || centerDistance > h * 0.9) return null;
+        // A heading and the text below can also be centered. Require a
+        // connected stroke considerably larger than the letters in the caption.
+        if (!components.some(box => box.x0 >= shape.x0 && box.x1 <= shape.x1
+            && box.y0 >= shape.y0 - 2 && box.y1 <= shape.y1 + 2
+            && box.x1 - box.x0 >= dh * 0.44 && box.y1 - box.y0 >= dh * 0.64)) return null;
+    }
+    return labels;
+}
+
+function findOcrIllustrationLayout(canvas) {
+    const { width, height } = canvas;
+    if (width < 36 || height < 32 || width * height > OCR_ILLUSTRATION_MAX_AREA) return null;
+    const pixels = readOcrCanvasPixels(canvas);
+    const background = estimateOcrBackgroundLuminance(canvas, pixels);
+    const mask = new Uint8Array(width * height);
+    for (let i = 0; i < mask.length; i++) {
+        if (Math.abs(ocrPixelLuminance(pixels, i * 4) - background) >= OCR_INPUT_INK_CONTRAST) mask[i] = 1;
+    }
+    // Ordinary paragraphs have no wide gaps after a tall ink band. Use this
+    // cheap gate before labeling connected components across the selection.
+    const rough = getOcrIllustrationBands(mask, width, height);
+    if (rough.length > 12 || !rough.some(box => box.y1 - box.y0 >= 25)) return null;
+
+    const banners = getOcrIllustrationBanners(mask, pixels, width, height);
+    const { components, ids } = getOcrIllustrationComponents(mask, pixels, width, height);
+    const remaining = removeOcrIllustrationOutlines(mask, ids, components, width, height);
+    const bands = [];
+    for (const band of getOcrIllustrationBands(mask, width, height)) {
+        const previous = bands.at(-1);
+        const w = band.x1 - band.x0, h = band.y1 - band.y0;
+        // A short underline within the drawing's horizontal bounds is part
+        // of that drawing. Leave unrelated thin marks available to OCR.
+        if (previous && h <= 4 && w >= h * 7 && band.y0 - previous.y1 <= 4
+            && previous.y1 - previous.y0 >= 25 && band.x0 >= previous.x0 && band.x1 <= previous.x1) {
+            previous.y1 = band.y1;
+        } else {
+            bands.push(band);
+        }
+    }
+    const panels = [];
+    for (let i = 1; i < bands.length; i++) {
+        const labels = matchOcrIllustrationCaptions(mask, width, bands[i - 1], bands[i], remaining);
+        if (labels) {
+            panels.push({ drawing: bands[i - 1], caption: bands[i], labels });
+            i++;
+        }
+    }
+    if (panels.length) return { panels, bands, banners, mask, background };
+
+    if (bands.length !== 1 || banners.length) return null;
+    const [drawing] = bands;
+    const w = drawing.x1 - drawing.x0, h = drawing.y1 - drawing.y0;
+    if (w < 30 || h < 29 || w < h * 0.6 || w > h * 2.5) return null;
+    // For an unlabelled diagram require an outer stroke and detached interior
+    // detail. This avoids discarding words and narrow marks on geometry alone.
+    const outlined = remaining.some(box => box.x1 - box.x0 >= w * 0.83 && box.y1 - box.y0 >= h * 0.8
+        && box.count <= w * h * 0.23 && remaining.some(inner => inner.count >= 12
+            && ocrIllustrationContains(box, inner)));
+    return outlined ? { drawing, mask, background } : null;
+}
+
+function cropOcrIllustrationText(source, box, background, scale) {
+    // Keep the low-contrast antialias pixels just outside the projection.
+    // The caption/drawing gap is at least twice this inset.
+    const halo = Math.min(3, Math.floor((box.y1 - box.y0) * 0.15));
+    const x0 = Math.max(0, box.x0 - halo), x1 = Math.min(source.width, box.x1 + halo);
+    const y0 = Math.max(0, box.y0 - halo), y1 = Math.min(source.height, box.y1 + halo);
+    const cropped = cropOcrCanvas(source, x0, y0, x1 - x0, y1 - y0, scale);
+    const margin = Math.max(OCR_INPUT_PAD_PX, Math.round(5 * scale));
+    return padOcrCanvas(cropped, { left: margin, top: margin, right: margin, bottom: margin }, background);
+}
+
+function eraseOcrIllustrationOutlines(canvas, mask, background) {
+    const out = createOcrCanvas(canvas.width, canvas.height);
+    const ctx = out.getContext("2d", { willReadFrequently: true });
+    ctx.drawImage(canvas, 0, 0);
+    const image = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    for (let p = 0, i = 0; p < mask.length; p++, i += 4) {
+        if (mask[p] !== 2) continue;
+        image.data[i] = image.data[i + 1] = image.data[i + 2] = background;
+    }
+    ctx.putImageData(image, 0, 0);
+    return out;
+}

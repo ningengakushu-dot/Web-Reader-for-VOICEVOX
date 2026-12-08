@@ -119,6 +119,9 @@ jobs:
       - name: OCR前処理のキャンバス読み出し検査
         run: node tests/ocr-canvas-readback.test.js
 
+      - name: OCR図版とラベルの切り分けの回帰検査
+        run: node tests/ocr-illustration-layout.test.js
+
       - name: OCR罫線除去の回帰検査
         run: node tests/ocr-rule-lines.test.js
 
