@@ -508,7 +508,11 @@ async function recognizeOcrIllustration(layout, grayscale, primary, worker) {
                     if (!useful(label) || label.confidence < 90) {
                         const short = box.x1 - box.x0 <= (box.y1 - box.y0) * 3.5;
                         const weak = !useful(label) || label.confidence < 65;
-                        const alternate = await read(box, weak ? 1.5 : 3,
+                        // Enlarging an already zoomed short caption again can
+                        // join strokes. Compare medium-confidence short labels
+                        // with the native crop before trusting either reading.
+                        const scale = weak ? 1.5 : short ? 1 : 3;
+                        const alternate = await read(box, scale,
                             weak && short ? Tesseract.PSM.SINGLE_WORD : lineMode);
                         if (!useful(alternate) || alternate.confidence < 78) return null;
                         if (alternate.confidence < 90) {

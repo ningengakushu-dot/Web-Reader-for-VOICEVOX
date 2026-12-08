@@ -89,7 +89,7 @@ function specimen({ zoom = 1, inset = 0, small = false, onlyDrawing = false, bod
 }
 
 const primary = { text: "図の誤読", confidence: 36, blocks: [] };
-function workerFor(targets, { missing, fail, drawingText = "", drawingConfidence = 0 } = {}) {
+function workerFor(targets, { missing, fail, drawingText = "", drawingConfidence = 0, readCaption } = {}) {
     const calls = [];
     const modes = [];
     return {
@@ -102,7 +102,7 @@ function workerFor(targets, { missing, fail, drawingText = "", drawingConfidence
             assert.ok(hits.length <= 1, "Each caption must have its own crop");
             const match = hits[0]?.[2];
             return { data: match && match !== missing
-                ? { text: match, confidence: 96 }
+                ? readCaption?.(match, scale) ?? { text: match, confidence: 96 }
                 : { text: drawingText, confidence: drawingConfidence } };
         }
     };
@@ -136,6 +136,14 @@ async function assertReads(options, expected, reads) {
     assert.equal(await recognizeOcrIllustration(layout, canvas, primary, badRead), null,
         "A failed label read must keep the original result available");
     assert.equal(badRead.calls.length, 2);
+    const zoomRead = workerFor(targets, {
+        readCaption: (text, scale) => ({
+            text: scale === 3 ? "受付け" : text,
+            confidence: scale === 1 ? 92 : 83
+        })
+    });
+    assert.equal((await recognizeOcrIllustration(layout, canvas, primary, zoomRead)).text, "受付");
+    assert.deepEqual(zoomRead.calls.map(call => call.scale), [2, 1]);
     const failure = workerFor(targets, { fail: true });
     await assert.rejects(recognizeOcrIllustration(layout, canvas, primary, failure), /test OCR failure/);
     assert.equal(failure.modes.at(-1), "block");
