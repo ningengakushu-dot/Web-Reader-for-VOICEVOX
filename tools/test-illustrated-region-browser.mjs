@@ -47,12 +47,24 @@ const audioQueries = [];
 const server = createServer(async (req, res) => {
     const url = new URL(req.url, "http://127.0.0.1");
     try {
-        if (url.origin === engine.origin && ["/version", "/audio_query", "/synthesis"].includes(url.pathname)) {
-            if (url.pathname === "/audio_query") audioQueries.push(url.searchParams.get("text"));
+        if (url.origin === engine.origin) {
+            let target;
+            if (url.pathname === "/version") target = new URL("/version", engine);
+            if (url.pathname === "/audio_query") target = new URL("/audio_query", engine);
+            if (url.pathname === "/synthesis") target = new URL("/synthesis", engine);
+            if (!target) return res.writeHead(404).end();
+            if (target.pathname === "/audio_query") {
+                const text = url.searchParams.get("text") ?? "";
+                audioQueries.push(text);
+                target.searchParams.set("text", text);
+            }
+            if (target.pathname !== "/version") {
+                target.searchParams.set("speaker", url.searchParams.get("speaker") ?? "1");
+            }
             const chunks = [];
             for await (const chunk of req) chunks.push(chunk);
-            const response = await fetch(url, {
-                method: req.method,
+            const response = await fetch(target, {
+                method: target.pathname === "/version" ? "GET" : "POST",
                 headers: { "Content-Type": "application/json" },
                 body: chunks.length ? Buffer.concat(chunks) : undefined
             });
