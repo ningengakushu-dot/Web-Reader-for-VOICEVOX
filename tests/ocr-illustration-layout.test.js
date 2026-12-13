@@ -119,7 +119,50 @@ async function assertReads(options, expected, reads) {
     assert.equal(worker.modes.at(-1), "block", "Restore the horizontal worker for the next selection");
 }
 
+async function checkCallouts() {
+    const width = 600, height = 160;
+    const pixels = new Uint8ClampedArray(width * height * 4).fill(255);
+    function rect(x, y, w, h, shade) {
+        for (let row = y; row < y + h; row++) {
+            for (let col = x; col < x + w; col++) {
+                const p = (row * width + col) * 4;
+                pixels[p] = pixels[p + 1] = pixels[p + 2] = shade;
+            }
+        }
+    }
+    // A shared outline bridges both the heading and three offset boxes.
+    rect(555, 10, 3, 130, 32);
+    rect(20, 80, 552, 2, 32);
+    for (let i = 0; i < 6; i++) rect(20 + 13 * i, 12, 9, 13, 35);
+    for (const [index, y] of [51, 40, 46].entries()) {
+        const x = 12 + index * 196;
+        rect(x, y, 175, 64, 42 + index * 24);
+        for (const top of [y + 12, y + 36]) {
+            for (let col = 0; col < 7; col++) rect(x + 15 + col * 18, top, 10, 14, 245);
+        }
+    }
+    const canvas = { width, height, getContext: () => ({ getImageData: () => ({ data: pixels }) }) };
+    const layout = findOcrIllustrationLayout(canvas);
+    assert.equal(layout?.callouts, true);
+    const raw = { blocks: [{ paragraphs: [{ lines: [
+        { text: "日程です。", confidence: 93, bbox: { x0: 20, y0: 12, x1: 96, y1: 25 } },
+        { text: "横断した誤読", confidence: 98, bbox: { x0: 22, y0: 56, x1: 538, y1: 75 } },
+        { text: "断片", confidence: 18, bbox: { x0: 16, y0: 118, x1: 60, y1: 140 } }
+    ] }] }] };
+    const worker = workerFor([]);
+    const texts = ["集合は\n朝です。", "開始は\n昼です。", "解散は\n夕方です。"];
+    worker.recognize = async ({ box }) => {
+        const text = texts[Math.floor(box.x0 / 196)];
+        const lines = text.split("\n").map(text => ({ text, words: [] }));
+        return { data: { text, confidence: 94, blocks: [{ paragraphs: [{ lines }] }] } };
+    };
+    const result = await recognizeOcrIllustration(layout, canvas, raw, worker);
+    assert.equal(context.normalizeOcrText(result.text), "日程です。集合は朝です。開始は昼です。解散は夕方です。");
+    assert.deepEqual(worker.modes, ["block", "block", "block", "block"]);
+}
+
 (async () => {
+    await checkCallouts();
     const panel = "館内の案内\n\n受付、地図、乗り場";
     await assertReads({}, panel, 4);
     await assertReads({ zoom: 0.8, inset: 17 }, panel, 4);

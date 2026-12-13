@@ -132,10 +132,20 @@ async function readMixedRegion(canvas, selection, scale, mixed) {
         if (width < 36 || height < 32 || width * height > OCR_ILLUSTRATION_MAX_AREA) continue;
         const crop = cropToOcrCanvas(canvas, x, y, width, height);
         const layout = findOcrIllustrationLayout(crop);
-        if (!layout?.panels?.length) continue;
+        if (!layout?.panels?.length && !layout?.callouts) continue;
         worker ??= await getOcrWorker("jpn");
         budget ??= createIllustrationBudget();
-        const result = await recognizeOcrIllustration(layout, toGrayscale(crop), null, worker, budget);
+        const grayscale = toGrayscale(crop);
+        // The DOM path has no primary OCR pass. A heading can share the
+        // drawing's height, so supply the same line evidence as image-only
+        // selections, charging this pass against the shared crop budget.
+        let primary = null;
+        if (layout.callouts && width * height <= 450_000 && budget.remaining && Date.now() < budget.deadline) {
+            budget.remaining--;
+            const pass = await worker.recognize(grayscale, {}, { text: true, blocks: true });
+            primary = pass.data;
+        }
+        const result = await recognizeOcrIllustration(layout, grayscale, primary, worker, budget);
         if (result?.text) labels[i] = cleanForSpeech(normalizeOcrText(result.text));
     }
     if (labels.every((label, i) => label === mixed.images[i].alt)) return mixed.fallback;

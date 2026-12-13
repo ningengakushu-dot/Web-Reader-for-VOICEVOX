@@ -34,6 +34,26 @@ const fixture = [
 const inset = fixture.replace('width="900" height="430" viewBox="0 0 900 430"',
     'width="200" height="150" viewBox="249 160 200 150"');
 const mixedText = ["本日の担当者です。", "受付係", "展示係", "音声案内", "以上です。"];
+// The second speaker starts slightly higher. Sorting all lines by their
+// baselines would interleave the two sentences.
+const dialogue = [
+    '<svg xmlns="http://www.w3.org/2000/svg" width="760" height="340">',
+    '<rect width="760" height="340" fill="#fafafa"/>',
+    '<g fill="none" stroke="#55394c" stroke-width="3">',
+    '<path d="M120 180Q375 -150 650 180V255H120Z"/>',
+    '<circle cx="202" cy="208" r="30"/><circle cx="551" cy="208" r="30"/></g>',
+    '<g fill="#523046"><rect x="36" y="86" width="295" height="94" rx="10"/>',
+    '<rect x="410" y="77" width="300" height="94" rx="10"/>',
+    '<path d="M235 170L256 201L286 170ZM490 160L502 192L532 160Z"/></g>',
+    '<g font-family="Yu Gothic, sans-serif" font-size="24" font-weight="bold" fill="white">',
+    '<text x="60" y="122">明日の集合場所は</text><text x="60" y="157">どこですか。</text>',
+    '<text x="434" y="113">駅の東口に</text><text x="434" y="148">集合しましょう。</text>',
+    '<text x="35" y="40" fill="#222">出発の準備です。</text>',
+    '<text x="35" y="314" fill="#222">時間を守りましょう。</text></g></svg>'
+].join("");
+const replies = ["明日の集合場所はどこですか。", "駅の東口に集合しましょう。"];
+const conversation = ["出発の準備です。", ...replies, "時間を守りましょう。"];
+
 const headings = "展示の案内、入口、音声案内、展示室、出口";
 const bodyBefore = "開館時間は午前九時です。";
 const bodyAfter = "お帰りの際は足元にご注意ください。";
@@ -46,6 +66,13 @@ const cases = [
         text: bodyBefore + headings + "、" + bodyAfter, queries: [bodyBefore, headings + "、" + bodyAfter] },
     { name: "embedded caption between DOM blocks", mixed: true, rect: [0, 0, 805, 490],
         text: mixedText.join("\n"), queries: mixedText },
+    { name: "offset dialogue with surrounding paragraphs", dialogue: true, rect: [0, 0, 760, 340],
+        text: conversation.join(""), queries: conversation },
+    { name: "tight offset dialogue at 118%", dialogue: true, rect: [10, 58, 733, 211], scale: 1.18,
+        text: replies.join(""), queries: replies },
+    { name: "dialogue inside DOM", mixed: true, dialogue: true, rect: [0, 0, 800, 710],
+        text: [bodyBefore, conversation.join(""), bodyAfter].join("\n"),
+        queries: [bodyBefore, ...conversation, bodyAfter] },
     { name: "stop during OCR", rect: [11, 65, 890, 370], stop: true },
     { name: "cancel drag", rect: [11, 65, 890, 370], cancel: true }
 ];
@@ -79,18 +106,27 @@ const server = createServer(async (req, res) => {
             return res.end(Buffer.from(await response.arrayBuffer()));
         }
         if (url.pathname === "/inset.svg") return res.writeHead(200, { "Content-Type": "image/svg+xml" }).end(inset);
+        if (url.pathname === "/mixed" && url.searchParams.has("dialogue")) {
+            return res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" })
+                .end('<!doctype html><body style="margin:0;background:#fcfcfc">'
+                    + '<p style="position:absolute;top:100px;left:100px">' + bodyBefore + '</p>'
+                    + '<img style="position:absolute;top:200px;left:60px" alt="" src="/dialogue.svg">'
+                    + '<p style="position:absolute;top:600px;left:100px">' + bodyAfter + '</p>');
+        }
         if (url.pathname === "/mixed") {
             return res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" })
                 .end('<!doctype html><body style="margin:90px;font-size:21px">本日の担当者です。'
                     + '<ul><li>受付係</li><li>展示係</li></ul>'
                     + '<img style="display:block;margin-left:245px" alt="" src="/inset.svg"><p>以上です。</p>');
         }
+        if (url.pathname === "/dialogue.svg") return res.writeHead(200, { "Content-Type": "image/svg+xml" }).end(dialogue);
         if (url.pathname === "/fixture.svg") return res.writeHead(200, { "Content-Type": "image/svg+xml" }).end(fixture);
         if (url.pathname === "/fixture") {
             const scale = url.searchParams.get("scale") === "1.18" ? 1.18 : 1;
+            const src = url.searchParams.has("dialogue") ? "/dialogue.svg" : "/fixture.svg";
             const style = 'position:absolute;left:60px;top:65px;transform-origin:top left;transform:scale(' + scale + ')';
             return res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" })
-                .end('<!doctype html><body style="margin:0;background:#fcfcfc"><img alt="" style="' + style + '" src="/fixture.svg">');
+                .end('<!doctype html><body style="margin:0;background:#fcfcfc"><img alt="" style="' + style + '" src="' + src + '">');
         }
         res.writeHead(204).end();
     } catch {
@@ -146,7 +182,10 @@ try {
     const page = await browser.newPage();
     for (const sample of cases) {
         const scale = sample.scale ?? 1;
-        await page.goto("http://127.0.0.1:" + port + (sample.mixed ? "/mixed" : "/fixture?scale=" + scale));
+        const url = new URL(sample.mixed ? "/mixed" : "/fixture", "http://127.0.0.1:" + port);
+        url.searchParams.set("scale", scale);
+        if (sample.dialogue) url.searchParams.set("dialogue", "1");
+        await page.goto(url.href);
         await page.locator("img").evaluate(img => img.decode());
         await page.bringToFront();
         const tabId = await worker.evaluate(async url => {

@@ -1005,6 +1005,90 @@ function matchOcrIllustrationCaptions(mask, width, drawing, caption, components)
     return labels;
 }
 
+// Look for matching solid top and bottom margins around locally contrasting
+// text. A tail or a surrounding outline may connect several boxes into one
+// component, so connected-component bounds alone cannot separate them.
+function findOcrCallouts(mask, pixels, width, bands) {
+    const callouts = [];
+    const body = [];
+    for (const band of bands) {
+        if (band.y1 - band.y0 < 30) {
+            body.push(band);
+            continue;
+        }
+        const strips = [];
+        for (let y = band.y0; y < band.y1; y++) {
+            for (let x = band.x0; x < band.x1;) {
+                if (!mask[y * width + x]) { x++; continue; }
+                const start = x;
+                while (x < band.x1 && mask[y * width + x]) x++;
+                const w = x - start;
+                if (w < 48) continue;
+                const prior = strips.find(s => s.y1 === y
+                    && Math.abs(s.x0 - start) + Math.abs(s.x1 - x) < w * 0.15);
+                if (prior) {
+                    prior.y1++;
+                    prior.x0 = Math.min(prior.x0, start);
+                    prior.x1 = Math.max(prior.x1, x);
+                } else {
+                    if (strips.length >= 256) return null;
+                    strips.push({ x0: start, x1: x, y0: y, y1: y + 1 });
+                }
+            }
+        }
+        const boxes = [];
+        for (const top of strips) {
+            if (top.y1 - top.y0 < 3) continue;
+            const w = top.x1 - top.x0;
+            const bottom = strips.findLast(s => s.y1 - s.y0 >= 3 && s.y0 - top.y1 >= 16
+                && s.y1 - top.y0 < w && Math.abs(s.x0 - top.x0) + Math.abs(s.x1 - top.x1) < w * 0.12);
+            if (!bottom) continue;
+            const h = bottom.y1 - top.y0;
+            const inset = Math.ceil(h * 0.09);
+            const left = Math.max(top.x0, bottom.x0) + inset;
+            const right = Math.min(top.x1, bottom.x1) - inset;
+            const fill = ocrPixelLuminance(pixels, ((top.y1 - 1) * width + left) * 4);
+            const lines = [];
+            let contrast = 0;
+            for (let y = top.y1; y < bottom.y0; y++) {
+                let x0 = right, x1 = left, count = 0;
+                for (let x = left; x < right; x++) {
+                    if (Math.abs(ocrPixelLuminance(pixels, (y * width + x) * 4) - fill) < 64) continue;
+                    x0 = Math.min(x0, x);
+                    x1 = x + 1;
+                    count++;
+                }
+                contrast += count;
+                if (count < 2) continue;
+                const last = lines.at(-1);
+                if (last?.y1 === y) {
+                    last.y1++;
+                    last.x0 = Math.min(last.x0, x0);
+                    last.x1 = Math.max(last.x1, x1);
+                } else lines.push({ x0, x1, y0: y, y1: y + 1 });
+            }
+            if (lines.length < 2 || lines.length > 6 || contrast < w * h * 0.035 || contrast > w * h * 0.45
+                || lines.some(l => l.y1 - l.y0 < 7 || l.x1 - l.x0 < l.y1 - l.y0)) continue;
+            const box = { x0: Math.min(...lines.map(l => l.x0)), x1: Math.max(...lines.map(l => l.x1)),
+                y0: lines[0].y0, y1: lines.at(-1).y1, background: fill, lineCount: lines.length };
+            if (box.x0 <= left || box.x1 >= right || boxes.some(b => b.x0 < box.x1 && b.x1 > box.x0)) continue;
+            boxes.push(box);
+        }
+        if (!boxes.length) {
+            body.push(band);
+            continue;
+        }
+        // A lone match cannot establish a column break. Do not discard a
+        // partially detected neighbour by replacing the entire ink band.
+        if (boxes.length < 2) return null;
+        boxes.sort((a, b) => a.x0 - b.x0);
+        const row = Math.min(...boxes.map(b => b.y0));
+        if (boxes.some(b => b.y0 - row > (b.y1 - b.y0) / 2)) return null;
+        for (const box of boxes) callouts.push({ ...box, row });
+    }
+    return callouts.length >= 2 ? { callouts, body } : null;
+}
+
 function findOcrIllustrationLayout(canvas) {
     const { width, height } = canvas;
     if (width < 36 || height < 32 || width * height > OCR_ILLUSTRATION_MAX_AREA) return null;
@@ -1019,6 +1103,8 @@ function findOcrIllustrationLayout(canvas) {
     const rough = getOcrIllustrationBands(mask, width, height);
     if (rough.length > 12 || !rough.some(box => box.y1 - box.y0 >= 25)) return null;
 
+    const speech = findOcrCallouts(mask, pixels, width, rough);
+    if (speech) return { panels: [], bands: speech.body, banners: speech.callouts, callouts: true, mask, background };
     const banners = getOcrIllustrationBanners(mask, pixels, width, height);
     const { components, ids } = getOcrIllustrationComponents(mask, pixels, width, height);
     const remaining = removeOcrIllustrationOutlines(mask, ids, components, width, height);

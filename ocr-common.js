@@ -433,17 +433,37 @@ async function resolveOcrOrientation(
 const OCR_ILLUSTRATION_MAX_READS = 16;
 const OCR_ILLUSTRATION_BUDGET_MS = 3500;
 
-function groupOcrIllustrationText(layout) {
+// A line of body text can share its vertical span with the illustration's
+// outline. Preserve independently recognised lines outside the callouts,
+// but never reuse a row that spans the two speakers.
+function getOcrCalloutBody(layout, primary, insets) {
+    const rows = [];
+    if (!layout.callouts || !primary) return rows;
+    const known = [...layout.banners, ...layout.bands];
+    forEachOcrLine(primary.blocks, line => {
+        if (!line.bbox || !(line.confidence >= 76) || !/[\p{L}\p{N}]/u.test(line.text ?? "")) return;
+        const { x0, x1, y0, y1 } = line.bbox;
+        const row = { x0: x0 - insets.left, x1: x1 - insets.left,
+            y0: y0 - insets.top, y1: y1 - insets.top, original: line.text.trim() };
+        if (known.some(box => row.x0 < box.x1 && row.x1 > box.x0
+            && row.y0 < box.y1 && row.y1 > box.y0)) return;
+        rows.push(row);
+    });
+    return rows;
+}
+
+function groupOcrIllustrationText(layout, extra = []) {
     const { panels, bands, banners } = layout;
     const used = new Set(panels.flatMap(panel => [panel.drawing, panel.caption]));
     const rows = [
         ...panels.map(({ caption, labels }) => ({ ...caption, labels })),
         ...banners,
+        ...extra,
         ...bands.filter(band => !used.has(band))
-    ].sort((a, b) => a.y0 - b.y0);
+    ].sort((a, b) => (a.row ?? a.y0) - (b.row ?? b.y0));
     const groups = [];
     for (const row of rows) {
-        const isStandalone = row.labels || row.background !== undefined;
+        const isStandalone = row.labels || row.original || row.background !== undefined;
         const last = groups.at(-1);
         if (!isStandalone && last?.body && row.y0 - last.y1 < 1.7 * last.lineHeight) {
             last.x0 = Math.min(last.x0, row.x0);
@@ -451,7 +471,8 @@ function groupOcrIllustrationText(layout) {
             last.y1 = row.y1;
             last.lineCount++;
         } else {
-            groups.push({ ...row, body: !isStandalone, lineCount: 1, lineHeight: row.y1 - row.y0 });
+            const lineCount = row.lineCount ?? 1;
+            groups.push({ ...row, body: !isStandalone, lineCount, lineHeight: (row.y1 - row.y0) / lineCount });
         }
     }
     return groups;
@@ -461,7 +482,8 @@ function createIllustrationBudget() {
     return { deadline: Date.now() + OCR_ILLUSTRATION_BUDGET_MS, remaining: OCR_ILLUSTRATION_MAX_READS };
 }
 
-async function recognizeOcrIllustration(layout, grayscale, primary, worker, budget = createIllustrationBudget()) {
+async function recognizeOcrIllustration(layout, grayscale, primary, worker, budget = createIllustrationBudget(),
+    insets = { left: 0, top: 0 }) {
     const { mask, background } = layout;
     const cleanCanvas = eraseOcrIllustrationOutlines(grayscale, mask, background);
     const initialReads = budget.remaining;
@@ -499,11 +521,15 @@ async function recognizeOcrIllustration(layout, grayscale, primary, worker, budg
 
         const text = [];
         let confidence = 100;
-        const groups = groupOcrIllustrationText(layout);
+        const groups = groupOcrIllustrationText(layout, getOcrCalloutBody(layout, primary, insets));
         if (groups.length > 8 || groups.reduce((count, group) => count + (group.labels?.length ?? 1), 0) > 12) {
             return null;
         }
         for (const group of groups) {
+            if (group.original) {
+                text.push(group.original);
+                continue;
+            }
             if (group.labels) {
                 const labels = [];
                 for (const box of group.labels) {
@@ -541,9 +567,15 @@ async function recognizeOcrIllustration(layout, grayscale, primary, worker, budg
             let lineCount = 0;
             forEachOcrLine(data.blocks, () => { lineCount++; });
             if (group.lineCount > 1 && lineCount < group.lineCount) return null;
-            const result = data.blocks?.length
-                ? buildTextFromBlocks(data.blocks, "horizontal", estimateGlyphSizeFromBlocks(data.blocks, "horizontal"))
-                : data.text;
+            // In a confirmed speech box a short first line is a wrap,
+            // not a heading. Keep paragraph breaks between speakers only.
+            let result = data.text;
+            if (group.row !== undefined) {
+                result = result.trim().replace(/\s*\n\s*/gu, " ");
+            } else if (data.blocks?.length) {
+                result = buildTextFromBlocks(data.blocks, "horizontal",
+                    estimateGlyphSizeFromBlocks(data.blocks, "horizontal"));
+            }
             if (!result.trim()) return null;
             text.push(result.trim());
             confidence = Math.min(confidence, data.confidence);
@@ -674,7 +706,8 @@ async function recognizeWithOrientation(sourceCanvas, workerProvider) {
         const layout = findOcrIllustrationLayout(sourceCanvas);
         if (layout) {
             const worker = primaryLang === "jpn" ? primaryWorker : await workerProvider("jpn");
-            const illustrated = await recognizeOcrIllustration(layout, grayscale, primary.data, worker);
+            const illustrated = await recognizeOcrIllustration(layout, grayscale, primary.data, worker,
+                createIllustrationBudget(), inputInsets);
             if (illustrated) return illustrated;
         }
     } catch {
