@@ -367,6 +367,7 @@ async function captureAndRecognizeRegion(request, tab, documentId) {
             type: "OCR_RECOGNIZE",
             dataUrl,
             rect: request.rect,
+            ...(request.mixed && { mixed: request.mixed }),
             viewportWidth: request.viewportWidth,
             tabId: tab.id,
             requestId

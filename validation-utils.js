@@ -18,6 +18,28 @@
             && rect.width * rect.height <= RECT_MAX_AREA;
     }
 
+    function isMixedRegionValid(mixed, selection) {
+        if (mixed === undefined) return true;
+        if (!mixed || typeof mixed.fallback !== "string" || !mixed.fallback.trim()
+            || mixed.fallback.length > 200000 || !Array.isArray(mixed.images) || !Array.isArray(mixed.parts)
+            || mixed.images.length < 1 || mixed.images.length > 4
+            || mixed.parts.length !== mixed.images.length + 1) return false;
+        let length = 0;
+        for (const part of mixed.parts) {
+            if (typeof part !== "string") return false;
+            length += part.length;
+        }
+        for (const image of mixed.images) {
+            if (!image || typeof image.alt !== "string" || !isRectWithinBounds(image.rect)) return false;
+            length += image.alt.length;
+            const r = image.rect;
+            if (r.x < selection.x || r.y < selection.y
+                || r.x + r.width > selection.x + selection.width
+                || r.y + r.height > selection.y + selection.height) return false;
+        }
+        return length <= 200000;
+    }
+
     function isNumberInRange(value, min, max) {
         return isFiniteNumber(value) && value >= min && value <= max;
     }
@@ -28,6 +50,7 @@
         isFiniteNumber,
         isNonNegativeInteger,
         isRectWithinBounds,
+        isMixedRegionValid,
         isNumberInRange
     });
 })();

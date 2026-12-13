@@ -53,7 +53,8 @@
                 && /^data:image\/(?:png|jpeg);base64,/i.test(message.dataUrl)
                 && message.dataUrl.length <= MAX_IMAGE_DATA_URL_CHARS;
             const rectOk = isRectWithinBounds(r);
-            if (!imageOk || !rectOk || !isFiniteNumber(message.viewportWidth)
+            if (!imageOk || !rectOk || !globalThis.VVRadioValidation.isMixedRegionValid(message.mixed, r)
+                || !isFiniteNumber(message.viewportWidth)
                 || message.viewportWidth < 1 || message.viewportWidth > 100000
                 || !isNonNegativeInteger(message.tabId)) {
                 return { ok: false, error: "OCR要求が不正です" };
@@ -66,6 +67,14 @@
                 viewportWidth: message.viewportWidth,
                 tabId: message.tabId
             };
+            if (message.mixed) {
+                sanitized.mixed = {
+                    fallback: message.mixed.fallback,
+                    parts: message.mixed.parts.slice(),
+                    images: message.mixed.images.map(({ rect: { x, y, width, height }, alt }) =>
+                        ({ rect: { x, y, width, height }, alt }))
+                };
+            }
             // background が古い要求の結果を捨てるための通し番号（省略可・非負整数のみ通す）
             if (isNonNegativeInteger(message.requestId)) {
                 sanitized.requestId = message.requestId;

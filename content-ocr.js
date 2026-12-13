@@ -193,8 +193,17 @@ content.parts.ocr = {
             if (result && result.ok && result.text) {
                 // 段落の切れ目はDOM構造から正確に分かっているので、改行のまま渡して
                 // 合成側で「間」にしてもらう（OCR経路と同じ扱い）。
-                this.setUpdateNoticeHidden(false);
-                this.speakText(result.text);
+                if (result.mixed) {
+                    const { images, parts } = result.mixed;
+                    this.requestRegionOcr(rect, {
+                        fallback: this.cleanMessage(result.text),
+                        images: images.map(({ rect, alt }) => ({ rect, alt: this.cleanMessage(alt) })),
+                        parts: parts.map(part => this.cleanMessage(part))
+                    });
+                } else {
+                    this.setUpdateNoticeHidden(false);
+                    this.speakText(result.text);
+                }
                 return;
             }
         }
@@ -203,7 +212,8 @@ content.parts.ocr = {
 
     // 選択範囲（ビューポートCSS座標）を background に渡してキャプチャ→OCR→読み上げを依頼する。
     // オーバーレイ除去の再描画がキャプチャに反映されるよう、2フレーム＋少し待ってから送る。
-    requestRegionOcr(rect) {
+    requestRegionOcr(rect, mixed) {
+        const generation = this.regionReadGeneration;
         if (!this.active) return;
         // キャプチャに自前UI（インジケーター・準備中トースト）が写り込むと、その文言まで
         // OCRされて読み上げに混入する（画面全体の選択で確実に起きる）。撮影前にインジケーターを
@@ -211,7 +221,7 @@ content.parts.ocr = {
         if (this.indicator) this.indicator.style.visibility = "hidden";
         requestAnimationFrame(() => requestAnimationFrame(() => {
             setTimeout(() => {
-                if (!this.active) {
+                if (!this.active || generation !== this.regionReadGeneration) {
                     if (this.indicator) this.indicator.style.visibility = "";
                     this.setUpdateNoticeHidden(false);
                     return;
@@ -230,6 +240,7 @@ content.parts.ocr = {
                     chrome.runtime.sendMessage({
                         type: "CAPTURE_OCR_REGION",
                         rect,
+                        ...(mixed && { mixed }),
                         viewportWidth: window.innerWidth
                     }, (response) => {
                         if (!this.active) return;

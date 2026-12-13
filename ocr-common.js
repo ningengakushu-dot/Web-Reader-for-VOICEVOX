@@ -457,15 +457,18 @@ function groupOcrIllustrationText(layout) {
     return groups;
 }
 
-async function recognizeOcrIllustration(layout, grayscale, primary, worker) {
+function createIllustrationBudget() {
+    return { deadline: Date.now() + OCR_ILLUSTRATION_BUDGET_MS, remaining: OCR_ILLUSTRATION_MAX_READS };
+}
+
+async function recognizeOcrIllustration(layout, grayscale, primary, worker, budget = createIllustrationBudget()) {
     const { mask, background } = layout;
     const cleanCanvas = eraseOcrIllustrationOutlines(grayscale, mask, background);
-    const deadline = Date.now() + OCR_ILLUSTRATION_BUDGET_MS;
-    let remaining = OCR_ILLUSTRATION_MAX_READS;
+    const initialReads = budget.remaining;
     const read = async (box, scale, mode, binary = false) => {
         const area = (box.x1 - box.x0) * (box.y1 - box.y0) * scale * scale;
-        if (!remaining || Date.now() >= deadline || area > 450_000) return null;
-        remaining--;
+        if (!budget.remaining || Date.now() >= budget.deadline || area > 450_000) return null;
+        budget.remaining--;
         await worker.setParameters({ tessedit_pageseg_mode: mode });
         const crop = cropOcrIllustrationText(cleanCanvas, box, box.background ?? background, scale);
         const input = binary ? prepareOcrCanvas(crop) : crop;
@@ -548,7 +551,7 @@ async function recognizeOcrIllustration(layout, grayscale, primary, worker) {
         return { text: text.join("\n\n"), confidence };
     } finally {
         // Both the capture page and the offscreen document pool the worker.
-        if (remaining < OCR_ILLUSTRATION_MAX_READS) {
+        if (budget.remaining < initialReads) {
             await worker.setParameters({ tessedit_pageseg_mode: Tesseract.PSM.SINGLE_BLOCK });
         }
     }

@@ -453,7 +453,7 @@ async function clipTextNode(node, sel, offset, doc, context) {
     return { text: out, lineRects };
 }
 
-// 画像は認識せず、著者が書いた代替テキストを読む。
+// DOMで取得できる代替テキスト。画像内の文字を確認できない場合にも使う。
 // alt が空文字の画像は「装飾用」と明示されたものなので読まない（HTML仕様）。
 function imageAltOf(el) {
     if (el.tagName === "IMG") {
@@ -467,6 +467,35 @@ function imageAltOf(el) {
     }
     const label = el.getAttribute("aria-label");
     return label && label.trim() ? label.trim() : "";
+}
+
+// Keep the position even without alt text. An image can contain a caption
+// while covering only a small part of a selection with several paragraphs.
+function addMediaUnit(out, box, sel, text, kind) {
+    const x = Math.max(box.left, sel.left), y = Math.max(box.top, sel.top);
+    const width = Math.min(box.right, sel.right) - x;
+    const height = Math.min(box.bottom, sel.bottom) - y;
+    const media = width >= 36 && height >= 32 ? { x, y, width, height } : null;
+    if (text || media) out.units.push({ text: text || "", rect: box, kind, media });
+}
+
+function mixedRegion(units) {
+    // Prefer substantial figures over small leading icons, then restore
+    // document order before splitting the surrounding paragraphs.
+    const candidates = units.filter(unit => unit.media);
+    if (!candidates.length) return undefined;
+    const selected = new Set(candidates.sort((a, b) => rectArea(b.media) - rectArea(a.media)).slice(0, 4));
+    const images = [];
+    const parts = [];
+    let start = 0;
+    for (const [i, unit] of units.entries()) {
+        if (!selected.has(unit)) continue;
+        parts.push(joinTextUnits(units.slice(start, i)));
+        images.push({ rect: unit.media, alt: unit.text });
+        start = i + 1;
+    }
+    parts.push(joinTextUnits(units.slice(start)));
+    return { images, parts };
 }
 
 /**
@@ -519,10 +548,9 @@ async function collectFromMediaElement(el, sel, offset, out, win, context) {
         // 中身が文字かどうかは分からないので、代替テキストの有無に関わらず
         // 「文字として取り出せていない面積」として数える。
         out.opaqueArea += overlap;
-        if (isMostlyInside(box, sel, overlap)) {
-            const label = imageAltOf(el);
-            if (label) out.units.push({ text: label, rect: box, kind: "label" });
-        }
+        const label = isMostlyInside(box, sel, overlap) ? imageAltOf(el) : "";
+        if (el.tagName === "CANVAS") addMediaUnit(out, box, sel, label, "label");
+        else if (label) out.units.push({ text: label, rect: box, kind: "label" });
         return true;
     }
 
@@ -538,10 +566,8 @@ async function collectFromMediaElement(el, sel, offset, out, win, context) {
             // 代替テキストを読むのは、その画像が選択範囲にしっかり入っている
             // ときだけにする。端に少し掛かっただけの隣の広告の文言を丸ごと
             // 読み上げてしまう事故を防ぐ。
-            if (isMostlyInside(box, sel, overlap)) {
-                const alt = imageAltOf(el);
-                if (alt) out.units.push({ text: alt, rect: box, kind: "alt" });
-            }
+            const alt = isMostlyInside(box, sel, overlap) ? imageAltOf(el) : "";
+            addMediaUnit(out, box, sel, alt, "alt");
         }
         return true;
     }
@@ -798,7 +824,8 @@ async function collectRegionText(rect) {
         && out.textArea * DOM_TEXT_IMAGE_VS_TEXT_RATIO < opaqueArea) {
         return { ok: false, text, chars, reason: "選択範囲の大半が画像", stats };
     }
-    return { ok: true, text, chars, reason: "", stats };
+    const mixed = out.textArea > 0 ? mixedRegion(out.units) : undefined;
+    return { ok: true, text, chars, reason: "", stats, mixed };
 }
 
 // 拡張機能内（content script）と検証用スクリプトの両方から使えるように公開する

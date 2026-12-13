@@ -158,5 +158,23 @@ async function assertReads(options, expected, reads) {
     assert.equal(worker.calls.length, 0);
     const strayFragment = workerFor([], { drawingText: "《の", drawingConfidence: 78 });
     assert.equal((await recognizeOcrIllustration(glyphLayout, glyph.canvas, primary, strayFragment)).text, "");
+    const mixedWorker = workerFor(targets);
+    context.createOcrWorkerPool = () => ({ get: async () => mixedWorker });
+    context.createPrimaryOcrProgressTracker = () => ({});
+    context.sample = canvas;
+    vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "offscreen-ocr.js"), "utf8")
+        + "\ncropToOcrCanvas = () => sample; toGrayscale = c => c;", context);
+    const rect = { x: 0, y: 0, width: 100, height: 120 };
+    const mixed = { parts: ["担当者です。", "次の説明です。"], images: [{ rect, alt: "" }],
+        fallback: "担当者です。\n次の説明です。" };
+    assert.equal(await context.readMixedRegion(canvas, rect, 1, mixed), "担当者です。\n受付\n次の説明です。");
+    assert.equal(context.joinMixedRegion(["担当者です。", "受付\n説明"], ["受付"]), "担当者です。\n受付\n説明");
+    context.sample = glyph.canvas;
+    assert.equal(await context.readMixedRegion(canvas, rect, 1, mixed), mixed.fallback);
+    assert.equal(mixedWorker.calls.length, 1, "No speculative OCR for an unlabelled drawing");
+    const budget = { remaining: 1, deadline: Infinity };
+    await recognizeOcrIllustration(layout, canvas, primary, mixedWorker, budget);
+    assert.equal(await recognizeOcrIllustration(layout, canvas, primary, mixedWorker, budget), null);
+    assert.equal(mixedWorker.calls.length, 2, "Multiple images share one recognition budget");
     console.log("OCR illustration layout checks passed");
 })().catch(error => { console.error(error); process.exitCode = 1; });

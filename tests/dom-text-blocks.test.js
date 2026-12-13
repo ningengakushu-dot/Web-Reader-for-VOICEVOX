@@ -12,7 +12,7 @@ const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '..', 'dom-text.js'), 'utf8')
     .replace('globalThis.VVRadioDomText = { collectRegionText, DOM_TEXT_MIN_CHARS };',
         'globalThis.VVRadioDomText = { collectRegionText, DOM_TEXT_MIN_CHARS,'
-        + ' blockAncestorOf, joinTextUnits, createWorkContext };');
+        + ' blockAncestorOf, joinTextUnits, createWorkContext, addMediaUnit, mixedRegion };');
 
 const context = vm.createContext({
     globalThis: null, console, setTimeout, clearTimeout, Map, Set, RegExp, Math, Date,
@@ -137,6 +137,17 @@ function makeTree(spec) {
     const node = { parentElement: span };
     const ctx = api.createWorkContext();
     assert.equal(api.blockAncestorOf(node, ctx), div, 'SPANは飛ばしてDIVを段落とみなす');
+}
+
+{
+    const out = { units: [{ text: '本文です。', block: 1 }] };
+    const sel = { left: 10, top: 0, right: 300, bottom: 200 };
+    api.addMediaUnit(out, { left: 5, top: 80, right: 170, bottom: 230 }, sel, '', 'alt');
+    out.units.push({ text: '次の説明です。', block: 2 });
+    const plan = api.mixedRegion(out.units);
+    assert.deepEqual(Array.from(plan.parts), ['本文です。', '次の説明です。']);
+    assert.deepEqual({ ...plan.images[0].rect }, { x: 10, y: 80, width: 160, height: 120 });
+    assert.equal(api.mixedRegion([{ text: '本文のみ' }]), undefined);
 }
 
 console.log('dom-text-blocks: ok');

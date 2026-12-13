@@ -43,12 +43,49 @@ function enqueueOcrRecognition(message) {
 // ハングした可能性のあるワーカーを破棄し、次回のOCRで作り直させる（認識タイムアウト時に使用）。
 const resetOcrWorkers = ocrWorkers.terminate;
 
+// Mixed selections already have exact text. Only add independently
+// confirmed captions, never a whole-image OCR guess from an icon or photo.
+async function readMixedRegion(canvas, selection, scale, mixed) {
+    const labels = mixed.images.map(image => image.alt);
+    let worker, budget;
+    for (const [i, { rect }] of mixed.images.entries()) {
+        if (budget && (!budget.remaining || Date.now() >= budget.deadline)) break;
+        const x = Math.max(0, Math.round(rect.x * scale) - Math.round(selection.x * scale));
+        const y = Math.max(0, Math.round(rect.y * scale) - Math.round(selection.y * scale));
+        const width = Math.min(canvas.width - x, Math.round(rect.width * scale));
+        const height = Math.min(canvas.height - y, Math.round(rect.height * scale));
+        if (width < 36 || height < 32 || width * height > OCR_ILLUSTRATION_MAX_AREA) continue;
+        const crop = cropToOcrCanvas(canvas, x, y, width, height);
+        const layout = findOcrIllustrationLayout(crop);
+        if (!layout?.panels?.length) continue;
+        worker ??= await getOcrWorker("jpn");
+        budget ??= createIllustrationBudget();
+        const result = await recognizeOcrIllustration(layout, toGrayscale(crop), null, worker, budget);
+        if (result?.text) labels[i] = cleanForSpeech(normalizeOcrText(result.text));
+    }
+    if (labels.every((label, i) => label === mixed.images[i].alt)) return mixed.fallback;
+    const text = joinMixedRegion(mixed.parts, labels);
+    return text && text.length <= 200000 ? text : mixed.fallback;
+}
+
+function joinMixedRegion(parts, labels) {
+    const sequence = [parts[0]];
+    const key = text => text.replace(/\s/gu, "");
+    for (const [i, label] of labels.entries()) {
+        const before = parts[i].split("\n").at(-1);
+        const after = parts[i + 1].split("\n")[0];
+        if (label && key(label) !== key(before) && key(label) !== key(after)) sequence.push(label);
+        sequence.push(parts[i + 1]);
+    }
+    return sequence.filter(Boolean).join("\n");
+}
+
 /**
  * キャプチャ画像から選択範囲を切り出してOCRし、結果を background へ通知する。
  * rect はビューポートのCSSピクセル座標、キャプチャ画像は物理ピクセルのため、
  * 画像幅とビューポート幅の比率で座標変換する（devicePixelRatio・ズーム両対応）。
  */
-async function recognizeRegion({ dataUrl, rect, viewportWidth, tabId, requestId }) {
+async function recognizeRegion({ dataUrl, rect, viewportWidth, tabId, requestId, mixed }) {
     ocrProgressTabId = tabId ?? null;
     ocrDisplayProgress.reset();
     cancelOcrWorkerIdleRelease();
@@ -59,8 +96,8 @@ async function recognizeRegion({ dataUrl, rect, viewportWidth, tabId, requestId 
         const blob = await (await fetch(dataUrl)).blob();
         const bitmap = await createImageBitmap(blob);
         let canvas;
+        const scale = viewportWidth > 0 ? bitmap.width / viewportWidth : 1;
         try {
-            const scale = viewportWidth > 0 ? bitmap.width / viewportWidth : 1;
             const sx = Math.max(0, Math.min(Math.round(rect.x * scale), bitmap.width - 1));
             const sy = Math.max(0, Math.min(Math.round(rect.y * scale), bitmap.height - 1));
             const sw = Math.max(1, Math.min(Math.round(rect.width * scale), bitmap.width - sx));
@@ -68,6 +105,19 @@ async function recognizeRegion({ dataUrl, rect, viewportWidth, tabId, requestId 
             canvas = cropToOcrCanvas(bitmap, sx, sy, sw, sh);
         } finally {
             bitmap.close();
+        }
+
+        if (mixed) {
+            let text;
+            try {
+                text = await withOcrTimeout(readMixedRegion(canvas, rect, scale, mixed),
+                    OCR_RECOGNIZE_TIMEOUT_MS, "図版の文字認識がタイムアウトしました。");
+            } catch (error) {
+                if (error.isOcrTimeout) resetOcrWorkers();
+                text = mixed.fallback;
+            }
+            complete({ text });
+            return;
         }
 
         // 組版方向（横書き/縦書き）を自動判定して認識する。

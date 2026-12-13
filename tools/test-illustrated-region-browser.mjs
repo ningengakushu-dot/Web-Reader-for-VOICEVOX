@@ -29,6 +29,11 @@ const fixture = [
     '</g></svg>'
 ].join("");
 
+// Keep the body selectable but bake the label into the pixels. A single
+// screenshot fixture cannot exercise the DOM-first path.
+const inset = fixture.replace('width="900" height="430" viewBox="0 0 900 430"',
+    'width="200" height="150" viewBox="249 160 200 150"');
+const mixedText = ["本日の担当者です。", "受付係", "展示係", "音声案内", "以上です。"];
 const headings = "展示の案内、入口、音声案内、展示室、出口";
 const bodyBefore = "開館時間は午前九時です。";
 const bodyAfter = "お帰りの際は足元にご注意ください。";
@@ -39,6 +44,8 @@ const cases = [
     { name: "icon alone", rect: [90, 162, 208, 259], text: "" },
     { name: "panel with surrounding text", rect: [0, 0, 900, 430],
         text: bodyBefore + headings + "、" + bodyAfter, queries: [bodyBefore, headings + "、" + bodyAfter] },
+    { name: "embedded caption between DOM blocks", mixed: true, rect: [0, 0, 805, 490],
+        text: mixedText.join("\n"), queries: mixedText },
     { name: "stop during OCR", rect: [11, 65, 890, 370], stop: true },
     { name: "cancel drag", rect: [11, 65, 890, 370], cancel: true }
 ];
@@ -70,6 +77,13 @@ const server = createServer(async (req, res) => {
             });
             res.writeHead(response.status, { "Content-Type": response.headers.get("content-type") });
             return res.end(Buffer.from(await response.arrayBuffer()));
+        }
+        if (url.pathname === "/inset.svg") return res.writeHead(200, { "Content-Type": "image/svg+xml" }).end(inset);
+        if (url.pathname === "/mixed") {
+            return res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" })
+                .end('<!doctype html><body style="margin:90px;font-size:21px">本日の担当者です。'
+                    + '<ul><li>受付係</li><li>展示係</li></ul>'
+                    + '<img style="display:block;margin-left:245px" alt="" src="/inset.svg"><p>以上です。</p>');
         }
         if (url.pathname === "/fixture.svg") return res.writeHead(200, { "Content-Type": "image/svg+xml" }).end(fixture);
         if (url.pathname === "/fixture") {
@@ -132,7 +146,7 @@ try {
     const page = await browser.newPage();
     for (const sample of cases) {
         const scale = sample.scale ?? 1;
-        await page.goto("http://127.0.0.1:" + port + "/fixture?scale=" + scale);
+        await page.goto("http://127.0.0.1:" + port + (sample.mixed ? "/mixed" : "/fixture?scale=" + scale));
         await page.locator("img").evaluate(img => img.decode());
         await page.bringToFront();
         const tabId = await worker.evaluate(async url => {
