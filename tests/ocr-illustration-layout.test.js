@@ -163,6 +163,27 @@ async function checkCallouts() {
 
 (async () => {
     await checkCallouts();
+    // Six wide lines fit at native scale, but a 2x crop would exceed the
+    // area limit. Neither the illustration nor a crossing OCR line is text.
+    const bands = Array.from({ length: 6 }, (_, i) => ({
+        x0: 10, x1: 950, y0: 10 + 40 * i, y1: 30 + 40 * i
+    }));
+    const lines = bands.map((bbox, i) => ({ bbox, text: "本文" + i, confidence: 94 }));
+    const large = { bands, banners: [], panels: [], callouts: true };
+    const raw = { blocks: [{ paragraphs: [{ lines }] }] };
+    const bodyWorker = workerFor([]);
+    const body = await recognizeOcrIllustration(large, {}, raw, bodyWorker);
+    assert.equal(body.text, lines.map(line => line.text).join("\n"));
+    assert.equal(bodyWorker.calls.length, 0);
+    lines[2].bbox = { ...bands[2], y1: 350 };
+    let nativeReads = 0;
+    bodyWorker.recognize = async ({ scale }) => {
+        assert.equal(scale, 1);
+        nativeReads++;
+        return { data: { text: "", confidence: 0 } };
+    };
+    assert.equal(await recognizeOcrIllustration(large, {}, raw, bodyWorker), null);
+    assert.equal(nativeReads, 1);
     const panel = "館内の案内\n\n受付、地図、乗り場";
     await assertReads({}, panel, 4);
     await assertReads({ zoom: 0.8, inset: 17 }, panel, 4);
@@ -208,7 +229,7 @@ async function checkCallouts() {
     vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "offscreen-ocr.js"), "utf8")
         + "\ncropToOcrCanvas = () => sample; toGrayscale = c => c;", context);
     const rect = { x: 0, y: 0, width: 100, height: 120 };
-    const mixed = { parts: ["担当者です。", "次の説明です。"], images: [{ rect, alt: "" }],
+    const mixed = { parts: ["担当者です。", "次の説明です。"], images: [{ rect }],
         fallback: "担当者です。\n次の説明です。" };
     assert.equal(await context.readMixedRegion(canvas, rect, 1, mixed), "担当者です。\n受付\n次の説明です。");
     assert.equal(context.joinMixedRegion(["担当者です。", "受付\n説明"], ["受付"]), "担当者です。\n受付\n説明");

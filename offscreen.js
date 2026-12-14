@@ -121,7 +121,7 @@ const resetOcrWorkers = ocrWorkers.terminate;
 // Mixed selections already have exact text. Only add independently
 // confirmed captions, never a whole-image OCR guess from an icon or photo.
 async function readMixedRegion(canvas, selection, scale, mixed) {
-    const labels = mixed.images.map(image => image.alt);
+    const labels = mixed.images.map(() => "");
     let worker, budget;
     for (const [i, { rect }] of mixed.images.entries()) {
         if (budget && (!budget.remaining || Date.now() >= budget.deadline)) break;
@@ -148,7 +148,7 @@ async function readMixedRegion(canvas, selection, scale, mixed) {
         const result = await recognizeOcrIllustration(layout, grayscale, primary, worker, budget);
         if (result?.text) labels[i] = cleanForSpeech(normalizeOcrText(result.text));
     }
-    if (labels.every((label, i) => label === mixed.images[i].alt)) return mixed.fallback;
+    if (!labels.some(Boolean)) return mixed.fallback;
     const text = joinMixedRegion(mixed.parts, labels);
     return text && text.length <= 200000 ? text : mixed.fallback;
 }

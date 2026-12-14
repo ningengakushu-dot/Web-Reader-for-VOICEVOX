@@ -44,9 +44,6 @@ const DOM_TEXT_IMAGE_VS_TEXT_RATIO = 4;
 const DOM_TEXT_WORK_SLICE_MS = 12;
 const DOM_TEXT_CHAR_YIELD_STEP = 32;
 
-// 画像の代替テキストを読むのは、その画像がこの割合以上選択範囲に入っているときだけ。
-const DOM_TEXT_LABEL_MIN_INSIDE_RATIO = 0.6;
-
 // 読み上げ対象にしないタグ
 const DOM_TEXT_SKIP_TAGS = new Set([
     "SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "TITLE", "META", "LINK",
@@ -121,14 +118,6 @@ function rectArea(r) {
 }
 
 // その要素が選択範囲に「しっかり入っている」か。
-// 代替テキストは要素全体を表す文言なので、端に少し掛かっただけで採用すると
-// 範囲外の内容を丸ごと読み上げることになる。
-function isMostlyInside(box, sel, overlap) {
-    const area = rectArea(box);
-    if (area <= 0) return false;
-    return overlap / area >= DOM_TEXT_LABEL_MIN_INSIDE_RATIO;
-}
-
 // フレームのオフセットを足して、最上位ビューポート座標へ変換する
 function offsetRect(rect, offset) {
     if (!offset || (offset.x === 0 && offset.y === 0)) return rect;
@@ -453,30 +442,14 @@ async function clipTextNode(node, sel, offset, doc, context) {
     return { text: out, lineRects };
 }
 
-// DOMで取得できる代替テキスト。画像内の文字を確認できない場合にも使う。
-// alt が空文字の画像は「装飾用」と明示されたものなので読まない（HTML仕様）。
-function imageAltOf(el) {
-    if (el.tagName === "IMG") {
-        const role = el.getAttribute("role");
-        if (role === "presentation" || role === "none") return "";
-        const label = el.getAttribute("aria-label");
-        if (label && label.trim()) return label.trim();
-        // alt 属性が存在しない場合と空文字は区別する（空文字＝装飾用）
-        if (el.hasAttribute("alt")) return el.getAttribute("alt").trim();
-        return "";
-    }
-    const label = el.getAttribute("aria-label");
-    return label && label.trim() ? label.trim() : "";
-}
-
-// Keep the position even without alt text. An image can contain a caption
-// while covering only a small part of a selection with several paragraphs.
-function addMediaUnit(out, box, sel, text, kind) {
+// 範囲読み上げでは表示された文字だけが対象。alt や aria-label は図の解説を
+// 含み得るため、OCR失敗時の本文にも入れず、画像の位置だけを残す。
+function addMediaUnit(out, box, sel) {
     const x = Math.max(box.left, sel.left), y = Math.max(box.top, sel.top);
     const width = Math.min(box.right, sel.right) - x;
     const height = Math.min(box.bottom, sel.bottom) - y;
     const media = width >= 36 && height >= 32 ? { x, y, width, height } : null;
-    if (text || media) out.units.push({ text: text || "", rect: box, kind, media });
+    if (media) out.units.push({ text: "", rect: box, media });
 }
 
 function mixedRegion(units) {
@@ -491,7 +464,7 @@ function mixedRegion(units) {
     for (const [i, unit] of units.entries()) {
         if (!selected.has(unit)) continue;
         parts.push(joinTextUnits(units.slice(start, i)));
-        images.push({ rect: unit.media, alt: unit.text });
+        images.push({ rect: unit.media });
         start = i + 1;
     }
     parts.push(joinTextUnits(units.slice(start)));
@@ -501,7 +474,7 @@ function mixedRegion(units) {
 /**
  * 画像・フレーム・canvas など「文字として取り出せない要素」を処理する。
  *
- * 面積を out に積み、読める代替テキストがあれば単位として追加する。
+ * 面積を out に積み、画像内の文字を確認する位置を記録する。
  * 同一オリジンの iframe だけは中身をそのまま辿れるので再帰する。
  *
  * @param {Element} el
@@ -515,7 +488,7 @@ function mixedRegion(units) {
 async function collectFromMediaElement(el, sel, offset, out, win, context) {
     const box = offsetRect(el.getBoundingClientRect(), offset);
     const overlap = rectIntersectionArea(box, sel);
-    // 手前が別の要素で塞がれている画像・フレームは、面積も代替テキストも
+    // 手前が別の要素で塞がれている画像・フレームは、面積も位置も
     // 一切採用しない。ライトボックスや折りたたみの裏にある広告の文言が
     // 読み上げに混入するのを防ぐ（実機で報告された不具合の直接の原因）。
     if (overlap > 0 && !isBoxVisiblyOnTop(el, box, sel, offset, context)) return true;
@@ -548,9 +521,7 @@ async function collectFromMediaElement(el, sel, offset, out, win, context) {
         // 中身が文字かどうかは分からないので、代替テキストの有無に関わらず
         // 「文字として取り出せていない面積」として数える。
         out.opaqueArea += overlap;
-        const label = isMostlyInside(box, sel, overlap) ? imageAltOf(el) : "";
-        if (el.tagName === "CANVAS") addMediaUnit(out, box, sel, label, "label");
-        else if (label) out.units.push({ text: label, rect: box, kind: "label" });
+        if (el.tagName === "CANVAS") addMediaUnit(out, box, sel);
         return true;
     }
 
@@ -563,11 +534,7 @@ async function collectFromMediaElement(el, sel, offset, out, win, context) {
             // 面積」として数える。代替テキストがあっても、それが画像の中身を
             // 表しているとは限らないため（広告バナー等）。
             out.opaqueArea += overlap;
-            // 代替テキストを読むのは、その画像が選択範囲にしっかり入っている
-            // ときだけにする。端に少し掛かっただけの隣の広告の文言を丸ごと
-            // 読み上げてしまう事故を防ぐ。
-            const alt = isMostlyInside(box, sel, overlap) ? imageAltOf(el) : "";
-            addMediaUnit(out, box, sel, alt, "alt");
+            addMediaUnit(out, box, sel);
         }
         return true;
     }
@@ -734,7 +701,6 @@ function joinTextUnits(units) {
             : unit.text.replace(/\s+/g, " ");
         if (!text.trim()) continue;
         // 同じ文言が連続する場合は1回だけ読む。
-        // 画像の代替テキストとリンクの文字列が同一のカード（ニュース一覧で頻出）や、
         // 支援技術向けに同じ見出しを重複して持つページで、二度読みになるのを防ぐ。
         const key = text.replace(/\s/g, "");
         if (key.length >= 4 && key === prevKey) continue;

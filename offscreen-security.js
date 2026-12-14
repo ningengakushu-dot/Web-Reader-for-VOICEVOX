@@ -71,8 +71,8 @@
                 sanitized.mixed = {
                     fallback: message.mixed.fallback,
                     parts: message.mixed.parts.slice(),
-                    images: message.mixed.images.map(({ rect: { x, y, width, height }, alt }) =>
-                        ({ rect: { x, y, width, height }, alt }))
+                    images: message.mixed.images.map(({ rect: { x, y, width, height } }) =>
+                        ({ rect: { x, y, width, height } }))
                 };
             }
             // background が古い要求の結果を捨てるための通し番号（省略可・非負整数のみ通す）

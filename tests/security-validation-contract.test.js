@@ -63,7 +63,7 @@ assert.strictEqual(offscreen.validate(ocrRequest({ x: 0, y: 0, width: NaN, heigh
 assert.strictEqual(offscreen.validate(ocrRequest({ x: 0, y: 0, width: 1, height: 1 }, 100001)).ok, false);
 
 const selection = { x: 5, y: 10, width: 400, height: 280 };
-const image = { rect: { x: 30, y: 100, width: 120, height: 100 }, alt: '' };
+const image = { rect: { x: 30, y: 100, width: 120, height: 100 } };
 const mixed = { fallback: '本文', images: [image], parts: ['本文', ''] };
 for (const [plan, expected] of [
     [mixed, true], [null, false], [{ ...mixed, parts: ['本文'] }, false],

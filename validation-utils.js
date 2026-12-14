@@ -30,8 +30,7 @@
             length += part.length;
         }
         for (const image of mixed.images) {
-            if (!image || typeof image.alt !== "string" || !isRectWithinBounds(image.rect)) return false;
-            length += image.alt.length;
+            if (!image || image.alt !== undefined || !isRectWithinBounds(image.rect)) return false;
             const r = image.rect;
             if (r.x < selection.x || r.y < selection.y
                 || r.x + r.width > selection.x + selection.width

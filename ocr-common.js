@@ -430,6 +430,7 @@ async function resolveOcrOrientation(
     }
 }
 
+const OCR_ILLUSTRATION_CROP_AREA = 450_000;
 const OCR_ILLUSTRATION_MAX_READS = 16;
 const OCR_ILLUSTRATION_BUDGET_MS = 3500;
 
@@ -478,6 +479,33 @@ function groupOcrIllustrationText(layout, extra = []) {
     return groups;
 }
 
+// A long paragraph can exceed the crop limit at the preferred zoom.
+// Reuse it only if every ink band matches one independent primary line.
+// A high-confidence line crossing a diagram boundary must never qualify.
+function matchOcrBodyLines(group, bands, primary, insets) {
+    if (!primary?.blocks) return null;
+    const lines = [];
+    forEachOcrLine(primary.blocks, line => {
+        if (line.bbox && line.confidence >= 76 && line.text?.trim()) lines.push(line);
+    });
+    const matched = [];
+    for (const band of bands) {
+        if (band.y0 < group.y0 || band.y1 > group.y1) continue;
+        const tolerance = (band.y1 - band.y0) * 0.5;
+        const candidates = lines.filter(({ bbox }) =>
+            Math.abs(bbox.x0 - insets.left - band.x0) <= tolerance
+            && Math.abs(bbox.x1 - insets.left - band.x1) <= tolerance
+            && Math.abs(bbox.y0 - insets.top - band.y0) <= tolerance
+            && Math.abs(bbox.y1 - insets.top - band.y1) <= tolerance);
+        if (candidates.length !== 1 || matched.includes(candidates[0])) return null;
+        matched.push(candidates[0]);
+    }
+    if (matched.length !== group.lineCount) return null;
+    const items = matched.map(line => ({ text: line.text.trim(), bbox: line.bbox }));
+    return { text: markOcrParagraphBreaks(items, "horizontal", group.lineHeight).join("\n"),
+        confidence: Math.min(...matched.map(line => line.confidence)) };
+}
+
 function createIllustrationBudget() {
     return { deadline: Date.now() + OCR_ILLUSTRATION_BUDGET_MS, remaining: OCR_ILLUSTRATION_MAX_READS };
 }
@@ -489,7 +517,7 @@ async function recognizeOcrIllustration(layout, grayscale, primary, worker, budg
     const initialReads = budget.remaining;
     const read = async (box, scale, mode, binary = false) => {
         const area = (box.x1 - box.x0) * (box.y1 - box.y0) * scale * scale;
-        if (!budget.remaining || Date.now() >= budget.deadline || area > 450_000) return null;
+        if (!budget.remaining || Date.now() >= budget.deadline || area > OCR_ILLUSTRATION_CROP_AREA) return null;
         budget.remaining--;
         await worker.setParameters({ tessedit_pageseg_mode: mode });
         const crop = cropOcrIllustrationText(cleanCanvas, box, box.background ?? background, scale);
@@ -562,7 +590,18 @@ async function recognizeOcrIllustration(layout, grayscale, primary, worker, budg
                 continue;
             }
             const mode = group.lineCount === 1 ? lineMode : Tesseract.PSM.SINGLE_BLOCK;
-            const data = await read(group, group.lineHeight < 28 ? 2 : 1.5, mode);
+            let scale = group.lineHeight < 28 ? 2 : 1.5;
+            const area = (group.x1 - group.x0) * (group.y1 - group.y0);
+            if (group.body && area * scale * scale > OCR_ILLUSTRATION_CROP_AREA) {
+                const body = matchOcrBodyLines(group, layout.bands, primary, insets);
+                if (body) {
+                    text.push(body.text);
+                    confidence = Math.min(confidence, body.confidence);
+                    continue;
+                }
+                scale = 1;
+            }
+            const data = await read(group, scale, mode);
             if (!useful(data) || data.confidence < 76) return null;
             let lineCount = 0;
             forEachOcrLine(data.blocks, () => { lineCount++; });

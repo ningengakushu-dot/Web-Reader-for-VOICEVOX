@@ -73,6 +73,8 @@ const cases = [
     { name: "dialogue inside DOM", mixed: true, dialogue: true, rect: [0, 0, 800, 710],
         text: [bodyBefore, conversation.join(""), bodyAfter].join("\n"),
         queries: [bodyBefore, ...conversation, bodyAfter] },
+    { name: "nested image description is not visible text", nested: true, rect: [0, 0, 800, 510],
+        text: bodyBefore, queries: [bodyBefore] },
     { name: "stop during OCR", rect: [11, 65, 890, 370], stop: true },
     { name: "cancel drag", rect: [11, 65, 890, 370], cancel: true }
 ];
@@ -106,11 +108,26 @@ const server = createServer(async (req, res) => {
             return res.end(Buffer.from(await response.arrayBuffer()));
         }
         if (url.pathname === "/inset.svg") return res.writeHead(200, { "Content-Type": "image/svg+xml" }).end(inset);
+        if (url.pathname === "/outer" || url.pathname === "/inner") {
+            const src = url.pathname === "/outer" ? "/inner" : "/lesson";
+            return res.writeHead(200, { "Content-Type": "text/html" })
+                .end('<body style="margin:0"><iframe style="border:0;width:100%;height:100%" src="' + src + '"></iframe>');
+        }
+        if (url.pathname === "/lesson") {
+            return res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" })
+                .end('<!doctype html><body style="margin:100px"><p>' + bodyBefore + '</p>'
+                    + '<img width="320" height="180" alt="図の中を列車が進んでいます。" src="/drawing.svg"></body>');
+        }
+        if (url.pathname === "/drawing.svg") {
+            return res.writeHead(200, { "Content-Type": "image/svg+xml" })
+                .end('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180">'
+                    + '<path d="M10 140L180 30H230L310 140Z" fill="#568"/></svg>');
+        }
         if (url.pathname === "/mixed" && url.searchParams.has("dialogue")) {
             return res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" })
                 .end('<!doctype html><body style="margin:0;background:#fcfcfc">'
                     + '<p style="position:absolute;top:100px;left:100px">' + bodyBefore + '</p>'
-                    + '<img style="position:absolute;top:200px;left:60px" alt="" src="/dialogue.svg">'
+                    + '<img style="position:absolute;top:200px;left:60px" alt="二人が会話をしています。" src="/dialogue.svg">'
                     + '<p style="position:absolute;top:600px;left:100px">' + bodyAfter + '</p>');
         }
         if (url.pathname === "/mixed") {
@@ -182,11 +199,12 @@ try {
     const page = await browser.newPage();
     for (const sample of cases) {
         const scale = sample.scale ?? 1;
-        const url = new URL(sample.mixed ? "/mixed" : "/fixture", "http://127.0.0.1:" + port);
+        const url = new URL(sample.nested ? "/outer" : sample.mixed ? "/mixed" : "/fixture", "http://127.0.0.1:" + port);
         url.searchParams.set("scale", scale);
         if (sample.dialogue) url.searchParams.set("dialogue", "1");
         await page.goto(url.href);
-        await page.locator("img").evaluate(img => img.decode());
+        const lesson = sample.nested ? page.frameLocator("iframe").frameLocator("iframe") : page;
+        await lesson.locator("img").evaluate(img => img.decode());
         await page.bringToFront();
         const tabId = await worker.evaluate(async url => {
             illustrationTestEvents.length = 0;

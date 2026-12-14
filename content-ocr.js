@@ -197,7 +197,7 @@ content.parts.ocr = {
                     const { images, parts } = result.mixed;
                     this.requestRegionOcr(rect, {
                         fallback: this.cleanMessage(result.text),
-                        images: images.map(({ rect, alt }) => ({ rect, alt: this.cleanMessage(alt) })),
+                        images,
                         parts: parts.map(part => this.cleanMessage(part))
                     });
                 } else {
