@@ -22,6 +22,7 @@
 
     function validateRect(request) {
         return isRectWithinBounds(request?.rect)
+            && globalThis.VVRadioValidation.isMixedRegionValid(request.mixed, request.rect)
             && isNumberInRange(request.viewportWidth, 1, 100000);
     }
 

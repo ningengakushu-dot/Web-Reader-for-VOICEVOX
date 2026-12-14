@@ -430,6 +430,205 @@ async function resolveOcrOrientation(
     }
 }
 
+const OCR_ILLUSTRATION_CROP_AREA = 450_000;
+const OCR_ILLUSTRATION_MAX_READS = 16;
+const OCR_ILLUSTRATION_BUDGET_MS = 3500;
+
+// A line of body text can share its vertical span with the illustration's
+// outline. Preserve independently recognised lines outside the callouts,
+// but never reuse a row that spans the two speakers.
+function getOcrCalloutBody(layout, primary, insets) {
+    const rows = [];
+    if (!layout.callouts || !primary) return rows;
+    const known = [...layout.banners, ...layout.bands];
+    forEachOcrLine(primary.blocks, line => {
+        if (!line.bbox || !(line.confidence >= 76) || !/[\p{L}\p{N}]/u.test(line.text ?? "")) return;
+        const { x0, x1, y0, y1 } = line.bbox;
+        const row = { x0: x0 - insets.left, x1: x1 - insets.left,
+            y0: y0 - insets.top, y1: y1 - insets.top, original: line.text.trim() };
+        if (known.some(box => row.x0 < box.x1 && row.x1 > box.x0
+            && row.y0 < box.y1 && row.y1 > box.y0)) return;
+        rows.push(row);
+    });
+    return rows;
+}
+
+function groupOcrIllustrationText(layout, extra = []) {
+    const { panels, bands, banners } = layout;
+    const used = new Set(panels.flatMap(panel => [panel.drawing, panel.caption]));
+    const rows = [
+        ...panels.map(({ caption, labels }) => ({ ...caption, labels })),
+        ...banners,
+        ...extra,
+        ...bands.filter(band => !used.has(band))
+    ].sort((a, b) => (a.row ?? a.y0) - (b.row ?? b.y0));
+    const groups = [];
+    for (const row of rows) {
+        const isStandalone = row.labels || row.original || row.background !== undefined;
+        const last = groups.at(-1);
+        if (!isStandalone && last?.body && row.y0 - last.y1 < 1.7 * last.lineHeight) {
+            last.x0 = Math.min(last.x0, row.x0);
+            last.x1 = Math.max(last.x1, row.x1);
+            last.y1 = row.y1;
+            last.lineCount++;
+        } else {
+            const lineCount = row.lineCount ?? 1;
+            groups.push({ ...row, body: !isStandalone, lineCount, lineHeight: (row.y1 - row.y0) / lineCount });
+        }
+    }
+    return groups;
+}
+
+// A long paragraph can exceed the crop limit at the preferred zoom.
+// Reuse it only if every ink band matches one independent primary line.
+// A high-confidence line crossing a diagram boundary must never qualify.
+function matchOcrBodyLines(group, bands, primary, insets) {
+    if (!primary?.blocks) return null;
+    const lines = [];
+    forEachOcrLine(primary.blocks, line => {
+        if (line.bbox && line.confidence >= 76 && line.text?.trim()) lines.push(line);
+    });
+    const matched = [];
+    for (const band of bands) {
+        if (band.y0 < group.y0 || band.y1 > group.y1) continue;
+        const tolerance = (band.y1 - band.y0) * 0.5;
+        const candidates = lines.filter(({ bbox }) =>
+            Math.abs(bbox.x0 - insets.left - band.x0) <= tolerance
+            && Math.abs(bbox.x1 - insets.left - band.x1) <= tolerance
+            && Math.abs(bbox.y0 - insets.top - band.y0) <= tolerance
+            && Math.abs(bbox.y1 - insets.top - band.y1) <= tolerance);
+        if (candidates.length !== 1 || matched.includes(candidates[0])) return null;
+        matched.push(candidates[0]);
+    }
+    if (matched.length !== group.lineCount) return null;
+    const items = matched.map(line => ({ text: line.text.trim(), bbox: line.bbox }));
+    return { text: markOcrParagraphBreaks(items, "horizontal", group.lineHeight).join("\n"),
+        confidence: Math.min(...matched.map(line => line.confidence)) };
+}
+
+function createIllustrationBudget() {
+    return { deadline: Date.now() + OCR_ILLUSTRATION_BUDGET_MS, remaining: OCR_ILLUSTRATION_MAX_READS };
+}
+
+async function recognizeOcrIllustration(layout, grayscale, primary, worker, budget = createIllustrationBudget(),
+    insets = { left: 0, top: 0 }) {
+    const { mask, background } = layout;
+    const cleanCanvas = eraseOcrIllustrationOutlines(grayscale, mask, background);
+    const initialReads = budget.remaining;
+    const read = async (box, scale, mode, binary = false) => {
+        const area = (box.x1 - box.x0) * (box.y1 - box.y0) * scale * scale;
+        if (!budget.remaining || Date.now() >= budget.deadline || area > OCR_ILLUSTRATION_CROP_AREA) return null;
+        budget.remaining--;
+        await worker.setParameters({ tessedit_pageseg_mode: mode });
+        const crop = cropOcrIllustrationText(cleanCanvas, box, box.background ?? background, scale);
+        const input = binary ? prepareOcrCanvas(crop) : crop;
+        const { data } = await worker.recognize(input, {}, { text: true, blocks: true });
+        return data;
+    };
+    const compact = text => text.replace(/\s/gu, "");
+    const useful = data => !!data && /[\p{L}\p{N}]/u.test(data.text);
+    const lineMode = Tesseract.PSM.SINGLE_LINE;
+    try {
+        if (layout.drawing) {
+            let plausible = false;
+            forEachOcrLine(primary.blocks, line => {
+                if (line.confidence >= 72 && useful(line)) plausible = true;
+            });
+            if (plausible) return null;
+            const check = await read(layout.drawing, 1.5, lineMode);
+            // Geometric suspicion alone must not suppress a correctly read
+            // character. Both the full and isolated reads have to be weak.
+            const unsupportedFragment = check && check.confidence < 85
+                && (check.text.match(/[\p{L}\p{N}]/gu)?.length ?? 0) < 2
+                && compact(check.text) !== compact(primary.text);
+            if (check && (!useful(check) || check.confidence < 65 || unsupportedFragment)) {
+                return { text: "", confidence: 0 };
+            }
+            return null;
+        }
+
+        const text = [];
+        let confidence = 100;
+        const groups = groupOcrIllustrationText(layout, getOcrCalloutBody(layout, primary, insets));
+        if (groups.length > 8 || groups.reduce((count, group) => count + (group.labels?.length ?? 1), 0) > 12) {
+            return null;
+        }
+        for (const group of groups) {
+            if (group.original) {
+                text.push(group.original);
+                continue;
+            }
+            if (group.labels) {
+                const labels = [];
+                for (const box of group.labels) {
+                    let label = await read(box, 2, lineMode);
+                    if (!useful(label) || label.confidence < 90) {
+                        const short = box.x1 - box.x0 <= (box.y1 - box.y0) * 3.5;
+                        const weak = !useful(label) || label.confidence < 65;
+                        // Enlarging an already zoomed short caption again can
+                        // join strokes. Compare medium-confidence short labels
+                        // with the native crop before trusting either reading.
+                        const scale = weak ? 1.5 : short ? 1 : 3;
+                        const alternate = await read(box, scale,
+                            weak && short ? Tesseract.PSM.SINGLE_WORD : lineMode);
+                        if (!useful(alternate) || alternate.confidence < 78) return null;
+                        if (alternate.confidence < 90) {
+                            // Short colored labels can lose strokes in grayscale.
+                            // Require an independent contrast pass when both
+                            // initial runs give insufficient confidence.
+                            const agreement = weak && short ? await read(box, 1, lineMode, true) : label;
+                            if (!useful(agreement) || agreement.confidence < 60
+                                || compact(agreement.text) !== compact(alternate.text)) return null;
+                        }
+                        label = alternate;
+                    }
+                    if (label.text.trim().includes("\n")) return null;
+                    labels.push(label.text.trim());
+                    confidence = Math.min(confidence, label.confidence);
+                }
+                text.push(labels.join("、"));
+                continue;
+            }
+            const mode = group.lineCount === 1 ? lineMode : Tesseract.PSM.SINGLE_BLOCK;
+            let scale = group.lineHeight < 28 ? 2 : 1.5;
+            const area = (group.x1 - group.x0) * (group.y1 - group.y0);
+            if (group.body && area * scale * scale > OCR_ILLUSTRATION_CROP_AREA) {
+                const body = matchOcrBodyLines(group, layout.bands, primary, insets);
+                if (body) {
+                    text.push(body.text);
+                    confidence = Math.min(confidence, body.confidence);
+                    continue;
+                }
+                scale = 1;
+            }
+            const data = await read(group, scale, mode);
+            if (!useful(data) || data.confidence < 76) return null;
+            let lineCount = 0;
+            forEachOcrLine(data.blocks, () => { lineCount++; });
+            if (group.lineCount > 1 && lineCount < group.lineCount) return null;
+            // In a confirmed speech box a short first line is a wrap,
+            // not a heading. Keep paragraph breaks between speakers only.
+            let result = data.text;
+            if (group.row !== undefined) {
+                result = result.trim().replace(/\s*\n\s*/gu, " ");
+            } else if (data.blocks?.length) {
+                result = buildTextFromBlocks(data.blocks, "horizontal",
+                    estimateGlyphSizeFromBlocks(data.blocks, "horizontal"));
+            }
+            if (!result.trim()) return null;
+            text.push(result.trim());
+            confidence = Math.min(confidence, data.confidence);
+        }
+        return { text: text.join("\n\n"), confidence };
+    } finally {
+        // Both the capture page and the offscreen document pool the worker.
+        if (budget.remaining < initialReads) {
+            await worker.setParameters({ tessedit_pageseg_mode: Tesseract.PSM.SINGLE_BLOCK });
+        }
+    }
+}
+
+
 /**
  * 組版方向を自動判定してOCRを実行する。確信度が低い場合はもう一方の方向でも
  * 認識し、良い方の結果を返す。
@@ -456,7 +655,8 @@ async function recognizeWithOrientation(sourceCanvas, workerProvider) {
     // 表の罫線・ボタンの枠・下線のような「文字の画よりずっと長い直線」は、認識に渡す前に
     // 消す。横書きworkerの行分割を壊して語が丸ごと落ちるため（詳細と実測は
     // removeOcrRuleLines のコメント参照）。長い直線が無ければ画像は1画素も変わらない。
-    const unpaddedGrayCanvas = removeOcrRuleLines(toGrayscale(sourceCanvas));
+    const grayscale = toGrayscale(sourceCanvas);
+    const unpaddedGrayCanvas = removeOcrRuleLines(grayscale);
     const paddedInput = padOcrCanvasToMargin(unpaddedGrayCanvas, OCR_INPUT_PAD_PX);
     let grayCanvas = paddedInput.canvas;
     // 認識入力の座標系で「元の画像端」がどこにあるか（各辺に足した余白。局所再確認で
@@ -540,6 +740,19 @@ async function recognizeWithOrientation(sourceCanvas, workerProvider) {
     const primaryMs = resolvedFullData
         ? resolvedFullMs
         : Math.max(1, Date.now() - startedAt);
+
+    try {
+        const layout = findOcrIllustrationLayout(sourceCanvas);
+        if (layout) {
+            const worker = primaryLang === "jpn" ? primaryWorker : await workerProvider("jpn");
+            const illustrated = await recognizeOcrIllustration(layout, grayscale, primary.data, worker,
+                createIllustrationBudget(), inputInsets);
+            if (illustrated) return illustrated;
+        }
+    } catch {
+        // The measured primary pass still sets the legacy refinement budget
+        // when a diagram or one of its text crops cannot be confirmed.
+    }
     const refinable = sourceArea <= OCR_REFINE_MAX_AREA;
     let refinesLeft = refinable
         ? Math.max(0, Math.floor((OCR_REFINE_TIME_BUDGET_MS - primaryMs) / primaryMs))
@@ -652,7 +865,8 @@ async function recognizeWithOrientation(sourceCanvas, workerProvider) {
         try {
             await primaryWorker.setParameters({ tessedit_pageseg_mode: Tesseract.PSM.AUTO });
             const auto = (await primaryWorker.recognize(grayCanvas, {}, outputFields)).data;
-            if (auto.confidence >= best.confidence + OCR_PREPROCESS_ADOPT_MARGIN) best = auto;
+            // Tesseract AUTO can report 95 when segmentation found no text.
+            if (auto.text?.trim() && auto.confidence >= best.confidence + OCR_PREPROCESS_ADOPT_MARGIN) best = auto;
         } catch (error) {
             console.warn("OCR: 自動ページ分割での再認識に失敗:", error?.message || error);
         } finally {
