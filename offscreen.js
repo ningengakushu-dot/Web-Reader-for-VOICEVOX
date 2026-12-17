@@ -454,40 +454,39 @@ function voicevoxUnexpectedResponseError() {
     return error;
 }
 
-// ===== 括弧が作る不自然な間を取り除く =====
-//
-// 括弧そのものは読まれないが、開き・閉じの両方が「間」を作り、直後の助詞を別の
-// アクセント句へ切り離す。実測（VOICEVOX 0.25.2 / 話者1）:
-//   彼は「はい」と答えた。  カレワ、ハイ、ト/コタエタ  無音0.94秒・全体3.27秒
-//   括弧を外すと            カレワ/ハイト/コタエタ     無音0秒・全体1.92秒
-//
-// ただし括弧を外すと、隣り合う語がつながって読みが変わることがある。文字の並びからは
-// 判別できない（実測: 「彼は「ええ」と言った」を外すと助詞の「は」が吸収されて
-// カレ/ハエエト になる。「ABC（株）」はカブシキガイシャがカブになる。
-// 「9月1日（月）」はゲツヨオビがツイタチビになる）。
-// そこで**エンジン自身に両方の読みを尋ね、音素列と語の切れ目が変わらないときだけ外す**。
-// 間（pause_mora）と句の結合は比較に含めない。それを減らすことが目的だから。
-// audio_query は実測13ミリ秒で、合成に比べて無視できる。
-const OFFSCREEN_BRACKET_RE = /[「」『』（）()｢｣〈〉《》【】〔〕]/g;
-// 閉じと開きが隣り合う所（「はい」「いいえ」）は、外すと2つの引用が地続きになる。
-// 音素列は変わらないためエンジンには区別できないので、読点1つを残す。
-const OFFSCREEN_BRACKET_JUNCTION_RE = /[」』）)｣〉》】〕]\s*[「『（(｢〈《【〔]/g;
+// 音素が一致しても、開き括弧まで消すと本文と補足が一語につながる。
+// 閉じ括弧の後の助詞は直前の句へ戻し、補足や引用の始まりには読点を残す。
+const OFFSCREEN_OPEN_BRACKET = /[「『（(｢〈《【〔［\[｛{]/;
+const OFFSCREEN_BRACKET_RE = /[「」『』（）()｢｣〈〉《》【】〔〕［］\[\]｛｝{}]/g;
+const OFFSCREEN_PAUSE_MARK = /[、。，．,.!?！？：:；;…\r\n]/;
 
-/**
- * 括弧を外した読み上げ用の候補を作る。外すものが無ければ null。
- * @param {string} text
- * @returns {string|null}
- */
 function bracketFreeCandidate(text) {
-    if (!OFFSCREEN_BRACKET_RE.test(text)) {
-        OFFSCREEN_BRACKET_RE.lastIndex = 0;
-        return null;
+    let candidate = "";
+    let start = 0;
+    let opening = false;
+    for (const match of text.matchAll(OFFSCREEN_BRACKET_RE)) {
+        const part = text.slice(start, match.index);
+        // 隣接・入れ子の括弧はまとめ、空括弧や文頭・句読点の隣には間を足さない。
+        if (!start || !/^[ \t　]*$/.test(part)) {
+            candidate = appendBracketPart(candidate, part, opening);
+        }
+        opening = OFFSCREEN_OPEN_BRACKET.test(match[0]);
+        start = match.index + 1;
     }
-    OFFSCREEN_BRACKET_RE.lastIndex = 0;
-    const candidate = text
-        .replace(OFFSCREEN_BRACKET_JUNCTION_RE, "、")
-        .replace(OFFSCREEN_BRACKET_RE, "");
-    return candidate && candidate !== text ? candidate : null;
+    if (!start) return null;
+    return appendBracketPart(candidate, text.slice(start), opening) || null;
+}
+
+function appendBracketPart(left, right, opening) {
+    if (!opening) return left + right;
+    let end = left.length;
+    while (end && /[ \t　]/.test(left[end - 1])) end--;
+    left = left.slice(0, end);
+    right = right.replace(/^[ \t　]+/, "");
+    if (!left || !right || OFFSCREEN_PAUSE_MARK.test(left.at(-1)) || OFFSCREEN_PAUSE_MARK.test(right[0])) {
+        return left + right;
+    }
+    return left + "、" + right;
 }
 
 /**
@@ -584,7 +583,7 @@ async function requestAudioQuery(text, speaker) {
 }
 
 /**
- * 読みが変わらない場合だけ括弧の間を除き、先読み・合成で共有するクエリを用意する。
+ * 読みが変わらない場合だけ閉じ括弧の間を除き、先読み・合成で共有するクエリを用意する。
  * 制限時間つきの fetch（fetchWithTimeout）は constants.js で定義している。
  * @returns {Promise<object>}
  */
