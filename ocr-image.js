@@ -1166,3 +1166,81 @@ function eraseOcrIllustrationOutlines(canvas, mask, background) {
     ctx.putImageData(image, 0, 0);
     return out;
 }
+
+// 全幅の認識では、複数行のセルと隣のセルが確信度90以上でも混線する。
+// 原画像から閉じた格子を確認し、上下の本文も独立した領域に残す。
+function findOcrGrid(canvas) {
+    const { width, height } = canvas;
+    if (width < 100 || height < 60 || width * height > OCR_ILLUSTRATION_MAX_AREA) return null;
+    const { mask, background } = buildOcrInkMask(readOcrCanvasPixels(canvas), width, height);
+    const rules = (horizontal, minLength) => {
+        const lines = [];
+        forEachOcrInkRun(mask, width, height, horizontal, (start, end, line) => {
+            if (end - start < minLength) return;
+            const prev = lines.at(-1);
+            if (prev && prev.hi === line) {
+                prev.hi++;
+                prev.start = Math.min(prev.start, start);
+                prev.end = Math.max(prev.end, end);
+            } else lines.push({ lo: line, hi: line + 1, start, end });
+        });
+        return lines.filter(line => line.hi - line.lo <= OCR_RULE_MAX_THICKNESS_PX + 1);
+    };
+    const rows = rules(true, width * 0.55);
+    if (rows.length < 3 || rows.length > 13) return null;
+    const top = rows[0].lo, bottom = rows.at(-1).hi;
+    if (bottom - top < height * 0.45) return null;
+    const cols = rules(false, (bottom - top) * 0.9);
+    if (cols.length < 3 || (cols.length - 1) * (rows.length - 1) > 24) return null;
+    const left = cols[0].lo, right = cols.at(-1).hi;
+    const spans = (lines, start, end) => lines.every(line =>
+        Math.abs(line.start - start) <= 3 && Math.abs(line.end - end) <= 3);
+    if (!spans(rows, left, right) || !spans(cols, top, bottom)) return null;
+
+    const boxes = [];
+    let multiline = false;
+    function add(x0, y0, x1, y1, cell) {
+        const bands = [];
+        for (let y = y0; y < y1; y++) {
+            let count = 0, first = x1, last = x0;
+            for (let x = x0; x < x1; x++) {
+                if (!mask[y * width + x]) continue;
+                first = Math.min(first, x);
+                last = Math.max(last, x);
+                count++;
+            }
+            if (count < 2) continue;
+            const band = bands.at(-1);
+            if (!band || y > band.y1 + 1) {
+                bands.push({ y0: y, y1: y + 1, x0: first, x1: last + 1 });
+            } else {
+                band.y1 = y + 1;
+                band.x0 = Math.min(band.x0, first);
+                band.x1 = Math.max(band.x1, last + 1);
+            }
+        }
+        // 罫線の外縁に残るアンチエイリアスは独立した文字行ではない。
+        if (bands[0]?.y1 <= y0 + 2) bands.shift();
+        if (bands.at(-1)?.y0 >= y1 - 2) bands.pop();
+        if (!bands.length) return;
+        if (cell && bands.length >= 2 && y1 - y0 >= 32) multiline = true;
+        boxes.push({ cell, bands });
+    }
+    add(0, 0, width, top, false);
+    for (let r = 1; r < rows.length; r++) {
+        const y0 = rows[r - 1].hi, y1 = rows[r].lo;
+        if (y1 - y0 < 12) return null;
+        // 選択範囲の左右に別の本文があると、表だけに置き換えると欠落する。
+        for (let y = y0; y < y1; y++) {
+            if (mask.subarray(y * width, y * width + left).includes(1)
+                || mask.subarray(y * width + right, (y + 1) * width).includes(1)) return null;
+        }
+        for (let c = 1; c < cols.length; c++) {
+            const x0 = cols[c - 1].hi, x1 = cols[c].lo;
+            if (x1 - x0 < 20) return null;
+            add(x0, y0, x1, y1, true);
+        }
+    }
+    add(0, bottom, width, height, false);
+    return multiline && boxes.filter(box => box.cell).length >= 4 ? { boxes, background } : null;
+}

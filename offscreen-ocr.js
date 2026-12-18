@@ -56,6 +56,16 @@ async function readMixedRegion(canvas, selection, scale, mixed) {
         const height = Math.min(canvas.height - y, Math.round(rect.height * scale));
         if (width < 36 || height < 32 || width * height > OCR_ILLUSTRATION_MAX_AREA) continue;
         const crop = cropToOcrCanvas(canvas, x, y, width, height);
+        const grid = findOcrGrid(crop);
+        if (grid) {
+            worker ??= await getOcrWorker("jpn");
+            budget ??= createIllustrationBudget();
+            const table = await recognizeOcrGrid(grid, toGrayscale(crop), worker, budget);
+            if (table) {
+                labels[i] = gridSpeechText(table.cells);
+                continue;
+            }
+        }
         const layout = findOcrIllustrationLayout(crop);
         if (!layout?.panels?.length && !layout?.callouts) continue;
         worker ??= await getOcrWorker("jpn");
@@ -137,7 +147,7 @@ async function recognizeRegion({ dataUrl, rect, viewportWidth, tabId, requestId,
             OCR_RECOGNIZE_TIMEOUT_MS,
             "文字認識に時間がかかりすぎました。範囲を狭めてお試しください。"
         );
-        const text = cleanForSpeech(normalizeOcrText(data.text));
+        const text = data.cells ? gridSpeechText(data.cells) : cleanForSpeech(normalizeOcrText(data.text));
 
         if (!text) {
             complete({ error: "文字を認識できませんでした。範囲を変えてお試しください。" });

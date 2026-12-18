@@ -113,6 +113,7 @@ function createScenario({ ambiguous, horizontalConfidence, verticalConfidence = 
                 : { orientation: 'horizontal', confident: true }),
         OCR_ORIENTATION_FULL_COMPARE_MAX_AREA: 1000000,
         OCR_ORIENTATION_PATCH_PX: 240,
+        findOcrGrid: () => null,
         pickOcrTextPatch: () => null,
         estimateGlyphSizeFromBlocks: () => 30,
         hasLikelyOcrLineInsertions: () => false,

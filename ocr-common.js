@@ -658,6 +658,13 @@ async function recognizeWithOrientation(sourceCanvas, workerProvider) {
     const grayscale = toGrayscale(sourceCanvas);
     const unpaddedGrayCanvas = removeOcrRuleLines(grayscale);
     const paddedInput = padOcrCanvasToMargin(unpaddedGrayCanvas, OCR_INPUT_PAD_PX);
+    // 罫線除去済みのキャンバスからは行と列の対応を復元できない。
+    const grid = findOcrGrid(sourceCanvas);
+    if (grid) {
+        const worker = await workerProvider("jpn");
+        const table = await recognizeOcrGrid(grid, grayscale, worker);
+        if (table) return table;
+    }
     let grayCanvas = paddedInput.canvas;
     // 認識入力の座標系で「元の画像端」がどこにあるか（各辺に足した余白。局所再確認で
     // 端の欠けセルを除く基準と、二値化版へ同じ余白を付けるのに使う）
@@ -1093,9 +1100,10 @@ async function recognizeWithOrientation(sourceCanvas, workerProvider) {
  *   段落境界の空行は付けないため、行の内容から段落境界を推定する: 箇条書きマーカー・
  *   文末・「短く句読点/ひらがなで終わらず次行が長い」見出しパターン（読み＝文字は不変）。
  * @param {string} rawText
+ * @param {boolean} insideCell 罫線で区切られたセル内の折り返しか
  * @returns {string}
  */
-function normalizeOcrText(rawText) {
+function normalizeOcrText(rawText, insideCell = false) {
     if (!rawText) return "";
     const cjk = "[\\u3001-\\u30FF\\u31F0-\\u31FF\\u3400-\\u4DBF\\u4E00-\\u9FFF\\uF900-\\uFAFF\\uFF01-\\uFF9F]";
     const spaceNextToCjk = new RegExp(`(?<=${cjk})[ \\t\\u3000]+|[ \\t\\u3000]+(?=${cjk})`, "g");
@@ -1119,6 +1127,8 @@ function normalizeOcrText(rawText) {
 
     const isBoundary = (prev, cur) => {
         if (bulletStart.test(cur)) return true;
+        // 表では項目の先頭と次の項目の間にある行はセル幅による折り返し。
+        if (insideCell) return endsSentence.test(prev) || numberedHeading.test(cur);
         if (bulletStart.test(prev)) return true;
         if (numberedHeading.test(cur) || numberedHeading.test(prev)) return true;
         if (labelLine.test(cur) || labelLine.test(prev)) return true;
@@ -1206,4 +1216,51 @@ function cleanForSpeech(text) {
         .replace(SPEECH_KANJI_DASH_RUN_RE, "ー")
         .replace(/\n+/g, " ")
         .trim();
+}
+
+// 行内の折り返しは従来の正規化に任せ、確定したセル境界だけを合成単位として残す。
+async function recognizeOcrGrid(grid, gray, worker, budget) {
+    // セルごとの認識では、ブラウザーで小さな見出しにも各1秒以上を要した。
+    // 行間を確保した一枚の画像で認識し、座標で各行を元のセルに戻す。
+    const strips = [];
+    const gap = 16;
+    let width = 0, height = gap;
+    for (const [cell, box] of grid.boxes.entries()) {
+        for (const band of box.bands) {
+            const w = band.x1 - band.x0, h = band.y1 - band.y0;
+            if (h < 6 || strips.length >= 64) return null;
+            const dw = Math.round(w * 1.5), dh = Math.round(h * 1.5);
+            strips.push({ cell, x: band.x0, y: band.y0, w, h, dw, dh, top: height });
+            width = Math.max(width, dw + gap * 2);
+            height += dh + gap;
+        }
+    }
+    if (width * height > 2_000_000 || height > 8192 || width > 8192) return null;
+    if (budget && (!budget.remaining || Date.now() >= budget.deadline)) return null;
+    const { canvas, ctx } = createSmoothOcrCanvas(width, height);
+    ctx.fillStyle = grid.background ? "white" : "black";
+    ctx.fillRect(0, 0, width, height);
+    for (const strip of strips) {
+        const { x, y, w, h, dw, dh, top } = strip;
+        ctx.drawImage(gray, x, y, w, h, gap, top, dw, dh);
+    }
+    if (budget) budget.remaining--;
+    const { data } = await worker.recognize(canvas, {}, { text: true, blocks: true });
+    const lines = [];
+    forEachOcrLine(data.blocks, line => lines.push(line));
+    if (lines.length !== strips.length || !(data.confidence >= 70)) return null;
+    const cells = grid.boxes.map(() => []);
+    for (const [i, strip] of strips.entries()) {
+        const line = lines[i];
+        if (!line.bbox || !line.text?.trim() || !(line.confidence >= 60)) return null;
+        const center = (line.bbox.y0 + line.bbox.y1) / 2;
+        if (!(center >= strip.top && center < strip.top + strip.dh)) return null;
+        cells[strip.cell].push(line.text.trim());
+    }
+    const texts = cells.map(lines => lines.join("\n"));
+    return { text: texts.join("\n\n"), cells: texts, confidence: data.confidence };
+}
+
+function gridSpeechText(cells) {
+    return cells.map(cell => cleanForSpeech(normalizeOcrText(cell, true))).join("\n");
 }

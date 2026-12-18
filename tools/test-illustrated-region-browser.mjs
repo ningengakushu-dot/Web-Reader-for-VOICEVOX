@@ -57,7 +57,20 @@ const conversation = ["出発の準備です。", ...replies, "時間を守り�
 const headings = "展示の案内、入口、音声案内、展示室、出口";
 const bodyBefore = "開館時間は午前九時です。";
 const bodyAfter = "お帰りの際は足元にご注意ください。";
+const grid = '<svg xmlns="http://www.w3.org/2000/svg" width="520" height="180">'
+    + '<rect width="520" height="180" fill="white"/>'
+    + '<path d="M10 10H510V170H10Z M10 60H510 M240 10V170" fill="none" stroke="#444" stroke-width="2"/>'
+    + '<g font-family="Meiryo" font-size="22">'
+    + '<text x="24" y="43">集合場所</text><text x="255" y="43">開始時間</text>'
+    + '<text x="24" y="99">市役所の</text><text x="24" y="137">正面玄関</text>'
+    + '<text x="255" y="119">午前九時</text></g></svg>';
+const gridCells = ["集合場所", "開始時間", "市役所の正面玄関", "午前九時"];
+const gridWithBody = [bodyBefore, ...gridCells, bodyAfter];
 const cases = [
+    { name: "multiline grid", grid: true, rect: [0, 0, 520, 180],
+        text: gridCells.join("\n"), queries: gridCells },
+    { name: "grid between paragraphs", grid: true, mixed: true, rect: [0, 0, 800, 710],
+        text: gridWithBody.join("\n"), queries: gridWithBody },
     { name: "panel with margins", rect: [11, 65, 890, 370], text: headings },
     { name: "tight panel at 118%", rect: [29, 74, 875, 359], scale: 1.18, text: headings },
     { name: "one icon and caption", rect: [92, 168, 204, 308], text: "入口" },
@@ -107,6 +120,7 @@ const server = createServer(async (req, res) => {
             res.writeHead(response.status, { "Content-Type": response.headers.get("content-type") });
             return res.end(Buffer.from(await response.arrayBuffer()));
         }
+        if (url.pathname === "/grid.svg") return res.writeHead(200, { "Content-Type": "image/svg+xml" }).end(grid);
         if (url.pathname === "/inset.svg") return res.writeHead(200, { "Content-Type": "image/svg+xml" }).end(inset);
         if (url.pathname === "/outer" || url.pathname === "/inner") {
             const src = url.pathname === "/outer" ? "/inner" : "/lesson";
@@ -123,11 +137,13 @@ const server = createServer(async (req, res) => {
                 .end('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180">'
                     + '<path d="M10 140L180 30H230L310 140Z" fill="#568"/></svg>');
         }
-        if (url.pathname === "/mixed" && url.searchParams.has("dialogue")) {
+        const diagram = url.searchParams.has("grid") ? "/grid.svg"
+            : url.searchParams.has("dialogue") ? "/dialogue.svg" : null;
+        if (url.pathname === "/mixed" && diagram) {
             return res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" })
                 .end('<!doctype html><body style="margin:0;background:#fcfcfc">'
                     + '<p style="position:absolute;top:100px;left:100px">' + bodyBefore + '</p>'
-                    + '<img style="position:absolute;top:200px;left:60px" alt="二人が会話をしています。" src="/dialogue.svg">'
+                    + '<img style="position:absolute;top:200px;left:60px" alt="二人が会話をしています。" src="' + diagram + '">'
                     + '<p style="position:absolute;top:600px;left:100px">' + bodyAfter + '</p>');
         }
         if (url.pathname === "/mixed") {
@@ -140,7 +156,7 @@ const server = createServer(async (req, res) => {
         if (url.pathname === "/fixture.svg") return res.writeHead(200, { "Content-Type": "image/svg+xml" }).end(fixture);
         if (url.pathname === "/fixture") {
             const scale = url.searchParams.get("scale") === "1.18" ? 1.18 : 1;
-            const src = url.searchParams.has("dialogue") ? "/dialogue.svg" : "/fixture.svg";
+            const src = diagram || "/fixture.svg";
             const style = 'position:absolute;left:60px;top:65px;transform-origin:top left;transform:scale(' + scale + ')';
             return res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" })
                 .end('<!doctype html><body style="margin:0;background:#fcfcfc"><img alt="" style="' + style + '" src="' + src + '">');
@@ -201,6 +217,7 @@ try {
         const scale = sample.scale ?? 1;
         const url = new URL(sample.nested ? "/outer" : sample.mixed ? "/mixed" : "/fixture", "http://127.0.0.1:" + port);
         url.searchParams.set("scale", scale);
+        if (sample.grid) url.searchParams.set("grid", "1");
         if (sample.dialogue) url.searchParams.set("dialogue", "1");
         await page.goto(url.href);
         const lesson = sample.nested ? page.frameLocator("iframe").frameLocator("iframe") : page;
