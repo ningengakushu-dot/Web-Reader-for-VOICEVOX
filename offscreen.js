@@ -118,12 +118,69 @@ function enqueueOcrRecognition(message) {
 // ハングした可能性のあるワーカーを破棄し、次回のOCRで作り直させる（認識タイムアウト時に使用）。
 const resetOcrWorkers = ocrWorkers.terminate;
 
+// Mixed selections already have exact text. Only add independently
+// confirmed captions, never a whole-image OCR guess from an icon or photo.
+async function readMixedRegion(canvas, selection, scale, mixed) {
+    const labels = mixed.images.map(() => "");
+    let worker, budget;
+    for (const [i, { rect }] of mixed.images.entries()) {
+        if (budget && (!budget.remaining || Date.now() >= budget.deadline)) break;
+        const x = Math.max(0, Math.round(rect.x * scale) - Math.round(selection.x * scale));
+        const y = Math.max(0, Math.round(rect.y * scale) - Math.round(selection.y * scale));
+        const width = Math.min(canvas.width - x, Math.round(rect.width * scale));
+        const height = Math.min(canvas.height - y, Math.round(rect.height * scale));
+        if (width < 36 || height < 32 || width * height > OCR_ILLUSTRATION_MAX_AREA) continue;
+        const crop = cropToOcrCanvas(canvas, x, y, width, height);
+        const grid = findOcrGrid(crop);
+        if (grid) {
+            worker ??= await getOcrWorker("jpn");
+            budget ??= createIllustrationBudget();
+            const table = await recognizeOcrGrid(grid, toGrayscale(crop), worker, budget);
+            if (table) {
+                labels[i] = gridSpeechText(table.cells);
+                continue;
+            }
+        }
+        const layout = findOcrIllustrationLayout(crop);
+        if (!layout?.panels?.length && !layout?.callouts) continue;
+        worker ??= await getOcrWorker("jpn");
+        budget ??= createIllustrationBudget();
+        const grayscale = toGrayscale(crop);
+        // The DOM path has no primary OCR pass. A heading can share the
+        // drawing's height, so supply the same line evidence as image-only
+        // selections, charging this pass against the shared crop budget.
+        let primary = null;
+        if (layout.callouts && width * height <= 450_000 && budget.remaining && Date.now() < budget.deadline) {
+            budget.remaining--;
+            const pass = await worker.recognize(grayscale, {}, { text: true, blocks: true });
+            primary = pass.data;
+        }
+        const result = await recognizeOcrIllustration(layout, grayscale, primary, worker, budget);
+        if (result?.text) labels[i] = cleanForSpeech(normalizeOcrText(result.text));
+    }
+    if (!labels.some(Boolean)) return mixed.fallback;
+    const text = joinMixedRegion(mixed.parts, labels);
+    return text && text.length <= 200000 ? text : mixed.fallback;
+}
+
+function joinMixedRegion(parts, labels) {
+    const sequence = [parts[0]];
+    const key = text => text.replace(/\s/gu, "");
+    for (const [i, label] of labels.entries()) {
+        const before = parts[i].split("\n").at(-1);
+        const after = parts[i + 1].split("\n")[0];
+        if (label && key(label) !== key(before) && key(label) !== key(after)) sequence.push(label);
+        sequence.push(parts[i + 1]);
+    }
+    return sequence.filter(Boolean).join("\n");
+}
+
 /**
  * キャプチャ画像から選択範囲を切り出してOCRし、結果を background へ通知する。
  * rect はビューポートのCSSピクセル座標、キャプチャ画像は物理ピクセルのため、
  * 画像幅とビューポート幅の比率で座標変換する（devicePixelRatio・ズーム両対応）。
  */
-async function recognizeRegion({ dataUrl, rect, viewportWidth, tabId, requestId }) {
+async function recognizeRegion({ dataUrl, rect, viewportWidth, tabId, requestId, mixed }) {
     ocrProgressTabId = tabId ?? null;
     ocrDisplayProgress.reset();
     cancelOcrWorkerIdleRelease();
@@ -134,8 +191,8 @@ async function recognizeRegion({ dataUrl, rect, viewportWidth, tabId, requestId 
         const blob = await (await fetch(dataUrl)).blob();
         const bitmap = await createImageBitmap(blob);
         let canvas;
+        const scale = viewportWidth > 0 ? bitmap.width / viewportWidth : 1;
         try {
-            const scale = viewportWidth > 0 ? bitmap.width / viewportWidth : 1;
             const sx = Math.max(0, Math.min(Math.round(rect.x * scale), bitmap.width - 1));
             const sy = Math.max(0, Math.min(Math.round(rect.y * scale), bitmap.height - 1));
             const sw = Math.max(1, Math.min(Math.round(rect.width * scale), bitmap.width - sx));
@@ -145,6 +202,19 @@ async function recognizeRegion({ dataUrl, rect, viewportWidth, tabId, requestId 
             bitmap.close();
         }
 
+        if (mixed) {
+            let text;
+            try {
+                text = await withOcrTimeout(readMixedRegion(canvas, rect, scale, mixed),
+                    OCR_RECOGNIZE_TIMEOUT_MS, "図版の文字認識がタイムアウトしました。");
+            } catch (error) {
+                if (error.isOcrTimeout) resetOcrWorkers();
+                text = mixed.fallback;
+            }
+            complete({ text });
+            return;
+        }
+
         // 組版方向（横書き/縦書き）を自動判定して認識する。
         // 認識がハングしても進捗トーストが残り続けないよう、タイムアウトで打ち切る。
         const data = await withOcrTimeout(
@@ -152,7 +222,7 @@ async function recognizeRegion({ dataUrl, rect, viewportWidth, tabId, requestId 
             OCR_RECOGNIZE_TIMEOUT_MS,
             "文字認識に時間がかかりすぎました。範囲を狭めてお試しください。"
         );
-        const text = cleanForSpeech(normalizeOcrText(data.text));
+        const text = data.cells ? gridSpeechText(data.cells) : cleanForSpeech(normalizeOcrText(data.text));
 
         if (!text) {
             complete({ error: "文字を認識できませんでした。範囲を変えてお試しください。" });
