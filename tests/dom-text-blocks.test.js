@@ -41,6 +41,17 @@ function makeTree(spec) {
     return build(spec, null);
 }
 
+// 同一段落の明示改行は、重複を除いた後も次の読み上げ位置に残す。
+{
+    const block = {};
+    const title = { block, text: '更新の適用', breakAfter: true };
+    const body = { block, text: 'ABCサービスの説明です。' };
+    const expected = title.text + '\n' + body.text;
+    assert.equal(api.joinTextUnits([title, body]), expected);
+    assert.equal(api.joinTextUnits([{ block, text: title.text }, title, body]), expected);
+    assert.equal(api.joinTextUnits([title, { ...body, block: {} }]), expected);
+}
+
 // --- display:flex の子（CSS が表示値を block へ変える）は段落の切れ目になる ---
 {
     const nav = makeTree({
@@ -137,17 +148,6 @@ function makeTree(spec) {
     const node = { parentElement: span };
     const ctx = api.createWorkContext();
     assert.equal(api.blockAncestorOf(node, ctx), div, 'SPANは飛ばしてDIVを段落とみなす');
-}
-
-// 同一段落の明示改行は、重複を除いた後も次の読み上げ位置に残す。
-{
-    const block = {};
-    const title = { block, text: '更新の適用', breakAfter: true };
-    const body = { block, text: 'ABCサービスの説明です。' };
-    const expected = title.text + '\n' + body.text;
-    assert.equal(api.joinTextUnits([title, body]), expected);
-    assert.equal(api.joinTextUnits([{ block, text: title.text }, title, body]), expected);
-    assert.equal(api.joinTextUnits([title, { ...body, block: {} }]), expected);
 }
 
 console.log('dom-text-blocks: ok');
