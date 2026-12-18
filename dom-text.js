@@ -58,7 +58,7 @@ const DOM_TEXT_BLOCK_TAGS = new Set([
     "P", "DIV", "SECTION", "ARTICLE", "ASIDE", "HEADER", "FOOTER", "MAIN", "NAV",
     "H1", "H2", "H3", "H4", "H5", "H6", "LI", "TD", "TH", "TR", "DT", "DD",
     "BLOCKQUOTE", "PRE", "FIGCAPTION", "FIGURE", "FORM", "UL", "OL", "DL",
-    "TABLE", "ADDRESS", "HR", "BR"
+    "TABLE", "ADDRESS", "HR"
 ]);
 
 function workNow() {
@@ -581,11 +581,19 @@ async function collectFromDocument(root, doc, sel, offset, out, context) {
     // TreeWalker は root 自身から始まるため、明示的に先頭へ進める
     if (node === root) node = walker.nextNode();
 
+    let previousText = null;
     while (node) {
         if (shouldYieldWork(context)) await yieldWork(context);
 
         if (node.nodeType === 1) {
             const el = node;
+
+            // <br> はテキストの祖先にならない。行末が選択矩形の外でも、
+            // 前後の文字が選ばれたら改行を残す。aria-hidden でも行は分かれ、display:none は行を作らない。
+            if (el.tagName === "BR" && previousText && !previousText.breakAfter
+                && el.getClientRects().length) {
+                previousText.breakAfter = true;
+            }
 
             // open な Shadow Root は中へ潜る。closed なものは読めない（OCR行き）。
             if (el.shadowRoot) {
@@ -638,7 +646,7 @@ async function collectFromDocument(root, doc, sel, offset, out, context) {
         if (clipped.text && clipped.text.trim()
             && isTextVisiblyOnTop(parent, clipped.lineRects, sel, offset, context)) {
             for (const r of clipped.lineRects) out.textArea += rectIntersectionArea(r, sel);
-            out.units.push({
+            previousText = {
                 text: clipped.text,
                 rect: clipped.lineRects[0],
                 kind: "text",
@@ -646,7 +654,8 @@ async function collectFromDocument(root, doc, sel, offset, out, context) {
                 // ログでは、改行と桁揃えの空白が唯一の区切りなので潰してはいけない。
                 pre: /^pre/.test(cachedStyle(parent, context)?.whiteSpace || ""),
                 block: blockAncestorOf(node, context)
-            });
+            };
+            out.units.push(previousText);
         }
         node = walker.nextNode();
     }
@@ -696,10 +705,11 @@ function joinTextUnits(units) {
     const parts = [];
     let prevBlock = null;
     let prevKey = null;
+    let afterBreak = false;
     for (let i = 0; i < units.length; i++) {
         const unit = units[i];
         // HTMLの字下げによる改行や連続空白は文章としての意味を持たないので潰す。
-        // 段落の「間」はブロック要素の境界だけで表す。
+        // 自動折り返しは区切らず、ブロック境界と明示改行を残す。
         // ただし <pre>（white-space: pre*）では改行と桁揃えの空白が唯一の区切りで、
         // 潰すと「氏名 部署 内線 佐藤 営業部 101 鈴木…」のように行も列も融合し、
         // どの数値が誰のものか分からなくなる。改行と2つ以上の空白は切れ目として残す。
@@ -711,10 +721,14 @@ function joinTextUnits(units) {
         // 画像の代替テキストとリンクの文字列が同一のカード（ニュース一覧で頻出）や、
         // 支援技術向けに同じ見出しを重複して持つページで、二度読みになるのを防ぐ。
         const key = text.replace(/\s/g, "");
-        if (key.length >= 4 && key === prevKey) continue;
+        if (key.length >= 4 && key === prevKey) {
+            if (unit.breakAfter) afterBreak = true;
+            continue;
+        }
         prevKey = key;
-        const startsBlock = !parts.length || unit.block !== prevBlock;
-        if (parts.length && unit.block !== prevBlock) parts.push("\n");
+        const startsBlock = !parts.length || afterBreak || unit.block !== prevBlock;
+        afterBreak = unit.breakAfter;
+        if (parts.length && startsBlock) parts.push("\n");
         parts.push(text);
         prevBlock = unit.block !== undefined ? unit.block : null;
         // 選択肢や箇条書きの記号のあとに「間」を入れる。
