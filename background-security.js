@@ -16,7 +16,6 @@
     const isInternalSender = (sender) => sender?.id === chrome.runtime.id;
 
     function invalidResponse(type, message) {
-        if (type === "CLAIM_UPDATE_NOTICE") return { shouldShow: false };
         return { success: false, error: message };
     }
 
@@ -107,7 +106,7 @@
             if (regionControl) return { ok: true, request };
         }
         const allowed = new Set([
-            "CLAIM_UPDATE_NOTICE", "SHORTCUT_PRESSED", "OPEN_OPTIONS", "CHECK_CONNECTION",
+            "SHORTCUT_PRESSED", "OPEN_OPTIONS", "CHECK_CONNECTION",
             "GET_SPEAKERS", "GET_SPEAKER_ICON", "GENERATE_VOICE", "STOP_ALL", "PLAYBACK_PAGE_HIDDEN", "PLAYBACK_PAGE_READY",
             "CAPTURE_OCR_REGION", "TOGGLE_READING_REQUEST", "SELECTION_REQUIRED", "SELECTION_READING_ERROR"
         ]);
@@ -119,7 +118,7 @@
             return { ok: false, error: "メイン文書を確認できません" };
         }
 
-        if (["CLAIM_UPDATE_NOTICE", "SHORTCUT_PRESSED", "CAPTURE_OCR_REGION",
+        if (["SHORTCUT_PRESSED", "CAPTURE_OCR_REGION",
             "TOGGLE_READING_REQUEST", "SELECTION_REQUIRED", "SELECTION_READING_ERROR"].includes(request.type)
             && !isTabSender(sender)) {
             return { ok: false, error: "要求元タブを確認できません" };

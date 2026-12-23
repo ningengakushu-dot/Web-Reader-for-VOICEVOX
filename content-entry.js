@@ -59,7 +59,7 @@ class VVRadioReader {
             this.injectIndicator();
             this.applyIconAppearance();
             this.checkVoicevoxConnection();
-            this.checkUpdateNotice();
+            this.removeLegacyNotice();
         }
         this.setupMessageListener();
         this.setupKeyboardShortcutFallback();
@@ -152,8 +152,6 @@ class VVRadioReader {
         // this.ocrOverlay が未設定の段階で残った stale な OCR ホストも念のため除去する。
         const ocrHost = document.getElementById("vvradio-ocr-host");
         if (ocrHost) ocrHost.remove();
-        const noticeHost = document.getElementById("vvradio-update-notice-host");
-        if (noticeHost) noticeHost.remove();
     }
 }
 

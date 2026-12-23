@@ -97,7 +97,7 @@ function createHarness({ voiceError } = {}) {
                         callback?.(voiceError ? { success: false, error: voiceError } : { success: true });
                         return;
                     }
-                    if (message.type === 'CHECK_CONNECTION' || message.type === 'CLAIM_UPDATE_NOTICE') {
+                    if (message.type === 'CHECK_CONNECTION') {
                         callback?.({ success: true, shouldShow: false }); return;
                     }
                     const operation = new Promise((resolve) => {

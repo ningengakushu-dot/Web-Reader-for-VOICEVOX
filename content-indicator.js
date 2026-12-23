@@ -26,7 +26,6 @@ content.parts.indicator = {
                 this.removeOcrOverlay();
                 this.removeOcrToast();
                 this.indicator.style.visibility = "";
-                this.setUpdateNoticeHidden(false);
             }
 
             // サイズのリアルタイム反映

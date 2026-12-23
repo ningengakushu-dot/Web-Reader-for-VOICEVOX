@@ -31,7 +31,7 @@
 - `content-common.js`: 生存中インスタンスへの再注入を早期終了させる共有ガード、共通定数、Shadow DOM ホスト生成。
 - `content-indicator.js`: インジケーターの生成、見た目、ドラッグ、位置保存、再生状態表示。
 - `content-reading.js`: 選択テキスト取得、パスワード入力除外、ショートカット、Runtime Messaging、読み上げ開始/停止要求。
-- `content-notice.js`: 更新案内の取得・表示・一時非表示。
+- `content-notice.js`: 再注入時に旧版の更新案内を片付ける。初回確認は設定画面のみ。
 - `content-ocr.js`: OCR 範囲選択、DOM テキスト優先抽出、画面 OCR 要求、進捗・エラー表示。
 - `content-entry.js`: `VVRadioReader` の状態初期化、bfcache 復帰、stale instance の置換、リスナーと UI の一括解放。ライフサイクルの単一管理点。
 

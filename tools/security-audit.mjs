@@ -62,7 +62,7 @@ const optionsSource = read('options.js');
 const constantsSource = read('constants.js');
 if (!/String\(active\.type\)\.toLowerCase\(\) === "password"/.test(contentSource)) fail('password input exclusion is missing');
 try {
-    const literal = /const storeUrl = ("[^"\r\n]+");/.exec(contentSource)?.[1];
+    const literal = /id="store-review" href=("[^"\r\n]+")/.exec(read('options.html'))?.[1];
     const url = new URL(JSON.parse(literal));
     if (url.href !== 'https://chromewebstore.google.com/detail/web-reader-for-voicevox/ilcfondcjhaalpcghnhcejioopcbhhla/reviews') {
         fail('store URL must use the exact published review page');
@@ -70,7 +70,7 @@ try {
 } catch {
     fail('store URL definition is missing or invalid');
 }
-if (/高評価（★5）|高評価する/.test(contentSource)) fail('review UI must not demand a specific rating');
+if (/高評価（★5）|高評価する/.test(contentSource + read('options.html'))) fail('review UI must not demand a specific rating');
 const captureSource = read('capture.js');
 if (!/if \(ocrInProgress\) terminateWorkers\(\)/.test(captureSource)) fail('capture OCR concurrency guard is missing');
 if (!/importScripts\("background-content-scripts\.js"\)/.test(backgroundEntrySource)

@@ -1,6 +1,3 @@
-// 複数タブからの同時表示権要求を Promise チェーンで直列化し、1回のみ true を返す
-let updateNoticeQueue = Promise.resolve();
-
 let voicevoxConnectionProbe = null;
 
 function checkVoicevoxConnection() {
@@ -13,31 +10,6 @@ function checkVoicevoxConnection() {
             return res.ok;
         }).finally(() => { voicevoxConnectionProbe = null; });
     return voicevoxConnectionProbe;
-}
-
-function claimUpdateNotice() {
-    const next = updateNoticeQueue.then(() => new Promise((resolve) => {
-        if (!chrome.storage?.local) {
-            resolve({ shouldShow: false });
-            return;
-        }
-        chrome.storage.local.get(["update_notice_pending"], (res) => {
-            if (chrome.runtime.lastError || !res || !res.update_notice_pending) {
-                resolve({ shouldShow: false });
-                return;
-            }
-            chrome.storage.local.set({ update_notice_pending: false }, () => {
-                if (chrome.runtime.lastError) {
-                    resolve({ shouldShow: false });
-                    return;
-                }
-                resolve({ shouldShow: true });
-            });
-        });
-    })).catch(() => ({ shouldShow: false }));
-
-    updateNoticeQueue = next.catch(() => {});
-    return next;
 }
 
 // ローカルのVOICEVOX互換APIが予期しないJSONを返しても、拡張ページへ巨大・不正な
@@ -115,18 +87,6 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
             respondWith(beginRegion(sender.tab.id, sender.documentId), sendResponse,
                 region => ({ success: region === activeRegion, regionId: region.requestId }));
             return true;
-        case "CLAIM_UPDATE_NOTICE": {
-            // タブのトップフレーム (frameId === undefined || frameId === 0) からの要求のみ許可する
-            const isTopFrame = sender?.tab != null && (sender.frameId === undefined || sender.frameId === 0);
-            if (!isTopFrame) {
-                sendResponse({ shouldShow: false });
-                return false;
-            }
-            claimUpdateNotice()
-                .then(res => sendResponse(res))
-                .catch(() => sendResponse({ shouldShow: false }));
-            return true;
-        }
         case "SHORTCUT_PRESSED":
             // content.js の trusted keydown フォールバックからの要求。
             // commands.onCommand と同じ共通処理に集約する。

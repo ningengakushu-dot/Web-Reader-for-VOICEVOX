@@ -113,20 +113,6 @@ function notifyTab(tabId, message, context) {
     sending.catch(context ? warn(context) : () => {});
 }
 
-// この版より前から更新した利用者にだけ、機能追加のお知らせを表示する。
-// 以降のバグ修正版へ更新するたびに同じお知らせが再表示されるのを防ぐ。
-const UPDATE_NOTICE_INTRODUCED_VERSION = "1.4.3";
-function isVersionBefore(version, target) {
-    const parse = (value) => String(value || "").split(".").map((part) => Number.parseInt(part, 10) || 0);
-    const a = parse(version);
-    const b = parse(target);
-    for (let i = 0; i < Math.max(a.length, b.length); i++) {
-        const diff = (a[i] || 0) - (b[i] || 0);
-        if (diff !== 0) return diff < 0;
-    }
-    return false;
-}
-
 // 拡張機能のインストール／更新時にコンテキストメニューを作成する。
 // onInstalled は更新時にも発火し、既存メニューが残っていることがある。
 // 同一 id の create は "Cannot create item with duplicate id" で失敗するため、
@@ -134,19 +120,8 @@ function isVersionBefore(version, target) {
 chrome.runtime.onInstalled.addListener((details) => {
     // 廃止したルビ優先読み設定を既存ユーザーのローカルストレージから削除する。
     chrome.storage.local.remove("ocrRemoveRuby", () => { void chrome.runtime.lastError; });
-    // 既存ユーザーのアップデート時のみ初回お知らせフラグを立てる（install では立てない）
-    const isUpdate = details?.reason === "update";
-    const shouldSetNotice = isUpdate
-        && (!details.previousVersion || isVersionBefore(details.previousVersion, UPDATE_NOTICE_INTRODUCED_VERSION));
-    if (shouldSetNotice) {
-        // フラグ保存後に再注入し、新しい content script の初期確認との競合を防ぐ。
-        chrome.storage.local.set({ update_notice_pending: true }, () => {
-            if (chrome.runtime.lastError) {
-                console.warn("Background: update_notice_pending 保存失敗:", chrome.runtime.lastError.message);
-            }
-            reinjectContentScriptsAfterUpdate();
-        });
-    } else if (isUpdate) {
+    if (details?.reason === "update") {
+        chrome.storage.local.remove("update_notice_pending", () => { void chrome.runtime.lastError; });
         reinjectContentScriptsAfterUpdate();
     }
 
@@ -827,9 +802,6 @@ function warn(context) {
     return (err) => console.warn(`Background: ${context}:`, err.message);
 }
 
-// 複数タブからの同時表示権要求を Promise チェーンで直列化し、1回のみ true を返す
-let updateNoticeQueue = Promise.resolve();
-
 let voicevoxConnectionProbe = null;
 
 function checkVoicevoxConnection() {
@@ -842,31 +814,6 @@ function checkVoicevoxConnection() {
             return res.ok;
         }).finally(() => { voicevoxConnectionProbe = null; });
     return voicevoxConnectionProbe;
-}
-
-function claimUpdateNotice() {
-    const next = updateNoticeQueue.then(() => new Promise((resolve) => {
-        if (!chrome.storage?.local) {
-            resolve({ shouldShow: false });
-            return;
-        }
-        chrome.storage.local.get(["update_notice_pending"], (res) => {
-            if (chrome.runtime.lastError || !res || !res.update_notice_pending) {
-                resolve({ shouldShow: false });
-                return;
-            }
-            chrome.storage.local.set({ update_notice_pending: false }, () => {
-                if (chrome.runtime.lastError) {
-                    resolve({ shouldShow: false });
-                    return;
-                }
-                resolve({ shouldShow: true });
-            });
-        });
-    })).catch(() => ({ shouldShow: false }));
-
-    updateNoticeQueue = next.catch(() => {});
-    return next;
 }
 
 // ローカルのVOICEVOX互換APIが予期しないJSONを返しても、拡張ページへ巨大・不正な
@@ -944,18 +891,6 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
             respondWith(beginRegion(sender.tab.id, sender.documentId), sendResponse,
                 region => ({ success: region === activeRegion, regionId: region.requestId }));
             return true;
-        case "CLAIM_UPDATE_NOTICE": {
-            // タブのトップフレーム (frameId === undefined || frameId === 0) からの要求のみ許可する
-            const isTopFrame = sender?.tab != null && (sender.frameId === undefined || sender.frameId === 0);
-            if (!isTopFrame) {
-                sendResponse({ shouldShow: false });
-                return false;
-            }
-            claimUpdateNotice()
-                .then(res => sendResponse(res))
-                .catch(() => sendResponse({ shouldShow: false }));
-            return true;
-        }
         case "SHORTCUT_PRESSED":
             // content.js の trusted keydown フォールバックからの要求。
             // commands.onCommand と同じ共通処理に集約する。
