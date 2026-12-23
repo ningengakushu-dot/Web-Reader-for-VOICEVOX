@@ -301,6 +301,62 @@ function applyVerticalGlyphRescanReplacements(replacements) {
     return replacements.length;
 }
 
+// 縦書きモデルが短い列の途中の仮名を落とすと、既存の置換融合だけでは復元できない。
+// 同じ高さから始まり句点で終わる隣の列を物差しにし、別倍率と独立した列の再認識が
+// 全文一致したときだけ補う。推測による挿入、重複、段落境界の変更を避ける。
+async function confirmVerticalOmission(text, blocks, variants, canvas, worker) {
+    const linesOf = input => {
+        const lines = [];
+        forEachOcrLine(input, line => lines.push(line));
+        return lines;
+    };
+    const compact = value => (value || "").replace(/\s/g, "");
+    const lines = linesOf(blocks);
+    if (lines.length < 2 || lines.length > 8) return text;
+    const parts = text.split("\n");
+    const indices = parts.map((part, i) => part.trim() ? i : -1).filter(i => i >= 0);
+    if (indices.length !== lines.length) return text;
+    const alternatives = variants.map(linesOf).filter(group => group.length === lines.length);
+    const sentence = /^[一-鿿ぁ-ゖァ-ヺー]{6,15}。$/u;
+    for (const [i, line] of lines.entries()) {
+        const base = compact(parts[indices[i]]);
+        const box = line.bbox;
+        if (!box || !(line.confidence < 85) || !sentence.test(base) || compact(line.text) !== base) continue;
+        const candidates = new Set(alternatives.map(group => compact(group[i].text))
+            .filter(value => value.length === base.length + 1 && sentence.test(value)));
+        if (candidates.size !== 1) continue;
+        const [longer] = candidates;
+        let at = 0;
+        while (at < base.length && base[at] === longer[at]) at++;
+        if (at < 1 || at >= base.length - 1 || !/^[ぁ-ゖァ-ヺ]$/u.test(longer[at])
+            || longer[at] === longer[at - 1] || longer.slice(at + 1) !== base.slice(at)) continue;
+        const width = box.x1 - box.x0;
+        const span = box.y1 - box.y0;
+        const matches = [lines[i - 1], lines[i + 1]].some(peer => {
+            const ref = peer?.bbox;
+            const value = compact(peer?.text);
+            if (!ref || !(peer.confidence >= 90) || !sentence.test(value)) return false;
+            // 末尾の句点はセルを埋めないので、同じ句読点の列どうしの長さの差で比較する。
+            const pitch = (ref.y1 - ref.y0) / (value.length - 0.7);
+            return pitch >= 18 && Math.abs(box.y0 - ref.y0) < pitch * 0.25
+                && Math.abs(width - (ref.x1 - ref.x0)) < pitch * 0.2
+                && Math.abs(span / pitch - (longer.length - 0.7)) < 0.25;
+        });
+        if (!matches) continue;
+        const pad = Math.round(width / 2);
+        const x = box.x0 - pad, y = box.y0 - pad;
+        const w = width + 2 * pad, h = span + 3 * pad;
+        const scale = 1.2;
+        if (x < 0 || y < 0 || x + w > canvas.width || y + h > canvas.height
+            || w * h * scale * scale > 150000) continue;
+        const crop = cropOcrCanvas(canvas, x, y, w, h, scale);
+        const { data } = await worker.recognize(crop, {}, { text: true });
+        if (data.confidence >= 80 && compact(data.text) === longer) parts[indices[i]] = longer;
+        return parts.join("\n");
+    }
+    return text;
+}
+
 // ===== 認識の制御（どの前処理・どの方向の結果を採用するか） =====
 
 // 検出した組版方向での認識確信度がこの値を下回った場合のみ、もう一方の方向でも
@@ -817,6 +873,7 @@ async function recognizeWithOrientation(sourceCanvas, workerProvider) {
     let bestOrientation;
     let bestGlyphSize;
     let localReplacements = [];
+    let verticalVariants;
     // 横書きworkerは縦書き全文workerとは独立している。局所セル確認を全文精錬と
     // 並行開始し、追加の待ち時間をほぼ生じさせず、後段の予算枯渇によって短列補正
     // だけ到達不能になることも防ぐ。未ロードでも関数側で必ずロードする（プールの
@@ -1025,6 +1082,7 @@ async function recognizeWithOrientation(sourceCanvas, workerProvider) {
             scales.push(scale);
         }
         const others = await collectUpscaledVariants(scales);
+        if (bestOrientation === "vertical" && canRefine()) verticalVariants = others;
         // 新規倍率が3件未満なら、既に認識した2倍・二値化画像を候補へ補う。元寸も1票に
         // 含めるため、低速端末で新規倍率が0件でも2つの先行結果があれば3画像で判定できる。
         // 全会一致は新規倍率だけで評価し、補充候補は漢字の強い多数一致にしか使わない。
@@ -1084,6 +1142,13 @@ async function recognizeWithOrientation(sourceCanvas, workerProvider) {
         text = buildTextFromBlocks(best.blocks, bestOrientation, bestGlyphSize);
     }
 
+    if (verticalVariants?.length && canRefine()) {
+        try {
+            text = await confirmVerticalOmission(text, best.blocks, verticalVariants, grayCanvas, primaryWorker);
+        } catch {
+            // 最後の局所確認に失敗しても、確定済みの認識結果は保持する。
+        }
+    }
     return { text, confidence: best.confidence };
 }
 

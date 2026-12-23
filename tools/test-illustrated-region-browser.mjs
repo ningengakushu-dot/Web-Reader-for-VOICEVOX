@@ -66,7 +66,13 @@ const grid = '<svg xmlns="http://www.w3.org/2000/svg" width="520" height="180">'
     + '<text x="255" y="119">午前九時</text></g></svg>';
 const gridCells = ["集合場所", "開始時間", "市役所の正面玄関", "午前九時"];
 const gridWithBody = [bodyBefore, ...gridCells, bodyAfter];
+const vertical = '<svg xmlns="http://www.w3.org/2000/svg" width="150" height="430">'
+    + '<rect width="150" height="430" fill="white"/>'
+    + '<g font-family="Yu Mincho" font-size="29" fill="#111" writing-mode="vertical-rl">'
+    + '<text x="105" y="20">今日は朝から晴れです。</text><text x="48" y="20">明日も良い天気です。</text></g></svg>';
 const cases = [
+    { name: "short vertical columns", vertical: true, rect: [0, 0, 150, 430],
+        text: "今日は朝から晴れです。明日も良い天気です。", queries: ["今日は朝から晴れです。", "明日も良い天気です。"] },
     { name: "multiline grid", grid: true, rect: [0, 0, 520, 180],
         text: gridCells.join("\n"), queries: gridCells },
     { name: "grid between paragraphs", grid: true, mixed: true, rect: [0, 0, 800, 710],
@@ -120,6 +126,7 @@ const server = createServer(async (req, res) => {
             res.writeHead(response.status, { "Content-Type": response.headers.get("content-type") });
             return res.end(Buffer.from(await response.arrayBuffer()));
         }
+        if (url.pathname === "/vertical.svg") return res.writeHead(200, { "Content-Type": "image/svg+xml" }).end(vertical);
         if (url.pathname === "/grid.svg") return res.writeHead(200, { "Content-Type": "image/svg+xml" }).end(grid);
         if (url.pathname === "/inset.svg") return res.writeHead(200, { "Content-Type": "image/svg+xml" }).end(inset);
         if (url.pathname === "/outer" || url.pathname === "/inner") {
@@ -138,6 +145,7 @@ const server = createServer(async (req, res) => {
                     + '<path d="M10 140L180 30H230L310 140Z" fill="#568"/></svg>');
         }
         const diagram = url.searchParams.has("grid") ? "/grid.svg"
+            : url.searchParams.has("vertical") ? "/vertical.svg"
             : url.searchParams.has("dialogue") ? "/dialogue.svg" : null;
         if (url.pathname === "/mixed" && diagram) {
             return res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" })
@@ -218,6 +226,7 @@ try {
         const url = new URL(sample.nested ? "/outer" : sample.mixed ? "/mixed" : "/fixture", "http://127.0.0.1:" + port);
         url.searchParams.set("scale", scale);
         if (sample.grid) url.searchParams.set("grid", "1");
+        if (sample.vertical) url.searchParams.set("vertical", "1");
         if (sample.dialogue) url.searchParams.set("dialogue", "1");
         await page.goto(url.href);
         const lesson = sample.nested ? page.frameLocator("iframe").frameLocator("iframe") : page;
