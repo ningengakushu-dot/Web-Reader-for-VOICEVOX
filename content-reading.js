@@ -32,17 +32,18 @@ content.parts.reading = {
 
             // Chrome commands が未割当/競合していて background に届かない場合の保険。
             // content 側では実行せず background に集約し、commands 経路との二重処理を防ぐ。
-            event.preventDefault();
-            event.stopPropagation();
-
             try {
                 if (!chrome.runtime?.id) return;
+                event.preventDefault();
+                event.stopPropagation();
                 chrome.runtime.sendMessage({ type: "SHORTCUT_PRESSED" }, () => { void chrome.runtime.lastError; });
             } catch (error) {
                 // 更新・再読み込み直後の古いcontent scriptでは何もしない。
             }
         };
-        document.addEventListener("keydown", this.keyboardShortcutListener, true);
+        // 更新前の 1.2.1 が document に残した無名リスナーは別の実行環境から解除できない。
+        // 対象のショートカットだけを先に受け、無効化済みの API 呼び出しを防ぐ。
+        window.addEventListener("keydown", this.keyboardShortcutListener, true);
     },
 
     isShortcutEvent(event) {

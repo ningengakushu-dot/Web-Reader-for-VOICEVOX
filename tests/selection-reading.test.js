@@ -78,12 +78,14 @@ function createHarness({ voiceError } = {}) {
             removeEventListener(type) { documentListeners.delete(type); },
             hasFocus() { return focused; }
         };
+        const windowListeners = new Map();
         const window = {
             self: 1, top: frameId === 0 ? 1 : 2, innerWidth: 1280, innerHeight: 720,
-            addEventListener() {}, removeEventListener() {},
+            addEventListener(t, fn) { windowListeners.set(t, fn); },
+            removeEventListener(t) { windowListeners.delete(t); },
             getSelection() { return { toString: () => selected }; }
         };
-        const frame = { frameId, document, documentListeners, notices: [], responses: [] };
+        const frame = { frameId, document, documentListeners, windowListeners, notices: [], responses: [] };
         frames.push(frame);
         const frameChrome = {
             runtime: {
@@ -159,7 +161,7 @@ function createHarness({ voiceError } = {}) {
         outer.listener({ type: 'PLAYBACK_PREPARING' });
         assert.equal(outer.reader.isPlaying, false, 'preparing does not imply audible playback');
         if (stopWithShortcut) {
-            focused.documentListeners.get('keydown')({
+            focused.windowListeners.get('keydown')({
                 altKey: true, shiftKey: true, code: 'KeyU', isTrusted: true,
                 preventDefault() {}, stopPropagation() {}
             });

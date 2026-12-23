@@ -122,7 +122,7 @@ class VVRadioReader {
         }
         this.storageListeners = [];
         if (this.keyboardShortcutListener) {
-            document.removeEventListener("keydown", this.keyboardShortcutListener, true);
+            window.removeEventListener("keydown", this.keyboardShortcutListener, true);
             this.keyboardShortcutListener = null;
         }
         if (this.messageListener) {
