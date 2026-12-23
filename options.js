@@ -671,17 +671,19 @@ document.addEventListener('DOMContentLoaded', () => {
     const revoke = document.getElementById('reader-revoke');
     const privacyStatus = document.getElementById('reader-status');
     function reflectConsent(allowed) {
+        if (accept.hidden !== allowed) privacyStatus.textContent = '';
         accept.hidden = decline.hidden = allowed;
         revoke.hidden = !allowed;
-        document.getElementById('consent-explanation').hidden = allowed;
+        document.getElementById('reader-privacy').hidden = allowed;
     }
     async function chooseConsent(allowed) {
         accept.disabled = decline.disabled = revoke.disabled = true;
         const result = await runtimeMessaging.requestOrNull({ type: 'SET_READER_CONSENT', allowed });
         if (result?.success) {
             reflectConsent(allowed);
-            privacyStatus.textContent = allowed ? '有効にしました。元のページでもう一度操作してください。'
-                : '読み上げと画面取得を無効にしました。';
+            privacyStatus.textContent = allowed ? '読み上げを有効にしました。元のページでお試しください。'
+                : '読み上げは無効です。';
+            privacyStatus.focus();
         } else {
             privacyStatus.textContent = '変更を完了できませんでした。設定画面を開き直してください。';
         }

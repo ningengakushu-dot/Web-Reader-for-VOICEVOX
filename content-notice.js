@@ -84,6 +84,7 @@ content.parts.notice = {
             }
             .notice-actions {
                 display: flex;
+                flex-wrap: wrap;
                 gap: 10px;
                 align-items: center;
             }
@@ -134,18 +135,13 @@ content.parts.notice = {
                 <h4 class="notice-title">Web Reader for VOICEVOX</h4>
             </div>
             <div class="notice-body">
-                【読み上げと画面取得について】<br>
-                初回利用前に設定画面でご確認ください。画像やPDFでは表示中のタブ全体を撮影し、文字を端末内で認識します。読み上げる文はこのPCのVOICEVOXに渡します。<br><br>
-                ・画像やPDFの文字認識（OCR）読み上げ対応（β版）<br>
-                ・アイコンの位置移動＆自動保存<br>
-                ・アイコン右クリックの動作をOCR起動に変更（※オプションから「設定を開く」に変更可能）<br>
-                ・読み上げ動作と安定性の向上<br><br>
-                ※OCRはβ版です。文書によっては読み間違いや読み飛ばしが起こり、認識に10〜20秒ほどかかります。<br><br>
-                率直なご感想や評価をお寄せください。今後の改善に活用します。
+                画像やPDFも読めるようになりました。<br>
+                文字を読み取るときは、今のタブに見えている部分全体を一時的に撮影します。文章や画像は外部に送りません。
             </div>
             <div class="notice-actions">
-                <button class="btn-primary" id="btn-rate">評価する</button>
+                <button class="btn-primary" id="btn-settings">設定を開く</button>
                 <button class="btn-secondary" id="btn-close">閉じる</button>
+                <button class="btn-secondary" id="btn-rate">評価する</button>
             </div>
         `;
 
@@ -154,7 +150,15 @@ content.parts.notice = {
 
         const closeNotice = () => host.remove();
 
-        card.querySelector("#btn-rate").addEventListener("click", () => {
+        card.querySelector("#btn-settings").addEventListener("click", (event) => {
+            if (!event.isTrusted) return;
+            chrome.runtime.sendMessage({ type: "OPEN_OPTIONS" }, response => {
+                if (!chrome.runtime.lastError && response?.success) closeNotice();
+            });
+        });
+
+        card.querySelector("#btn-rate").addEventListener("click", (event) => {
+            if (!event.isTrusted) return;
             const storeUrl = "https://chromewebstore.google.com/detail/web-reader-for-voicevox/ilcfondcjhaalpcghnhcejioopcbhhla/reviews";
             window.open(storeUrl, "_blank", "noopener,noreferrer");
             closeNotice();

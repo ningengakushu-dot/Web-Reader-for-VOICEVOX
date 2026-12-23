@@ -7,7 +7,7 @@
 Webページで選択した文字や画像・PDF内の文字を、使っているPCの VOICEVOX で読み上げます。Chrome 119 以降が必要です。読み上げる前に [VOICEVOX の公式サイト](https://voicevox.hiroshiba.jp/) から VOICEVOX を入手し、同じPCで起動してください。Web Reader for VOICEVOX は VOICEVOX と連携する個人開発の無料拡張機能です。
 
 **はじめて使うとき・以前の版から更新したとき**
-設定画面でデータの取り扱いを確認し、「同意して読み上げを有効にする」を押してください。設定からいつでも同意を取り消せます。音声合成は通常方式が既定です。対応エンジンと話者では設定から試験的なストリーミングを選べます。複数文や非対応時は通常方式を使います。
+設定画面でデータの取り扱いを確認し、「同意して使う」を押してください。設定からいつでも同意を取り消せます。音声合成は通常方式が既定です。対応エンジンと話者では設定から試験的なストリーミングを選べます。複数文や非対応時は通常方式を使います。
 
 **選択した文字を読む**
 Webページで文字を選び、`Alt+Shift+U` または右クリックメニューで読み上げます。
@@ -54,7 +54,7 @@ Webページで文字を選び、`Alt+Shift+U` または右クリックメニュ
 
 ## 審査担当者向けの確認手順
 
-> This Japanese text-to-speech extension requires a locally running VOICEVOX instance at http://127.0.0.1:50021. Install and start VOICEVOX from https://voicevox.hiroshiba.jp/. An account is unnecessary. Open Options and click “同意して読み上げを有効にする” after reviewing the data disclosure. To withdraw consent, click “同意を取り消して停止する”. Select “こんにちは。” in a normal web page and press Alt+Shift+U. To test OCR, press Alt+Shift+O and drag over Japanese text in a sample image. With a PDF viewer, select the area in the capture tab, check or edit the recognized text and click “Read aloud.” Use nonsensitive sample content. If a shortcut is unavailable, use the extension's context menu or check chrome://extensions/shortcuts.
+> This Japanese text-to-speech extension requires a locally running VOICEVOX instance at http://127.0.0.1:50021. Install and start VOICEVOX from https://voicevox.hiroshiba.jp/. An account is unnecessary. Open Options and click “同意して使う” after reviewing the data disclosure. To withdraw consent, click “同意を取り消して停止する”. Select “こんにちは。” in a normal web page and press Alt+Shift+U. To test OCR, press Alt+Shift+O and drag over Japanese text in a sample image. With a PDF viewer, select the area in the capture tab, check or edit the recognized text and click “Read aloud.” Use nonsensitive sample content. If a shortcut is unavailable, use the extension's context menu or check chrome://extensions/shortcuts.
 
 Google は専用のテスト手順欄を必須としていません。外部アプリの入手先と起動条件は公開の掲載説明と上記手順の双方に含めます。[Chrome ウェブストアのテスト手順欄](https://developer.chrome.com/docs/webstore/cws-dashboard-test-instructions)
 
