@@ -71,67 +71,82 @@
             </section>
 
             <section class="settings-group">
-                <h2 class="group-title">ページ内アイコン</h2>
-
-                <div class="settings-section">
-                    <label for="iconStyle-select">アイコンの見た目</label>
-                    <div class="icon-style-row">
-                        <div class="select-wrapper icon-style-select-wrapper">
-                            <select id="iconStyle-select">
-                                <option value="dot">シンプルな円（既定）</option>
-                                <option value="app">このアプリのアイコン</option>
-                                <option value="character">読み上げキャラクター</option>
-                                <option value="custom">画像を指定する</option>
-                            </select>
+                <div class="icon-panel">
+                    <h2 class="group-title">ページ内アイコン</h2>
+                    <div class="icon-columns">
+                        <div class="icon-appearance">
+                            <div class="icon-preview-row">
+                                <span id="iconStyle-preview" class="icon-preview" aria-hidden="true"></span>
+                            </div>
+                            <fieldset id="icon-styles" aria-label="アイコンの見た目">
+                                <label title="シンプルな円（既定）">
+                                    <input type="radio" name="iconStyle" value="dot" aria-label="シンプルな円（既定）" checked>
+                                    <svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="13"/></svg>
+                                </label>
+                                <label title="このアプリのアイコン">
+                                    <input type="radio" name="iconStyle" value="app" aria-label="このアプリのアイコン">
+                                    <img src="images/icon128.png" alt="">
+                                </label>
+                                <label title="読み上げキャラクター">
+                                    <input type="radio" name="iconStyle" value="character" aria-label="読み上げキャラクター">
+                                    <svg viewBox="0 0 32 32" aria-hidden="true">
+                                        <path d="M16 3q1-2 4-2l-1 3c11 2 12 13 5 16l2 4q1 4-4 2l-1 3q-2 3-5-1-3 4-5 1l-1-3q-5 2-4-2l2-4C1 16 3 4 16 3Z"/>
+                                        <path d="M12 12v1m8-1v1m-6 3q2 2 4 0"/>
+                                    </svg>
+                                </label>
+                                <label title="画像を指定する">
+                                    <input type="radio" name="iconStyle" value="custom" aria-label="画像を指定する">
+                                    <svg viewBox="0 0 32 32" aria-hidden="true">
+                                        <path d="M16 27H6a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3h18a3 3 0 0 1 3 3v10M4 24l7-7 4 4 7-8 5 4M24 20v10m-5-5h10"/>
+                                        <circle cx="11" cy="11" r="2.5"/>
+                                    </svg>
+                                </label>
+                            </fieldset>
+                            <div class="icon-size">
+                                <label for="iconSize-slider">サイズ</label>
+                                <output for="iconSize-slider"><span id="iconSize-value">32</span>px</output>
+                                <input type="range" id="iconSize-slider" min="16" max="128" step="1" value="32">
+                            </div>
+                            <p class="hint" id="iconStyle-hint-character" hidden>
+                                今どのキャラクターで読み上げるかがページ上でわかります。画像はお使いのPCのVOICEVOXから取得し、外部へ送信されません。
+                                キャラクター画像の利用が規約で明示的に許可されているキャラクターのみ画像で表示し、それ以外はキャラクター名の頭文字で表示します。
+                            </p>
+                            <div id="customIcon-row" hidden>
+                                <input type="file" id="customIcon-file" accept="image/png,image/jpeg,image/webp,image/gif">
+                                <button type="button" id="customIcon-clear" class="secondary-btn">画像を削除</button>
+                                <p class="hint">PNG / JPEG / WebP / GIF、2MBまで。128px の正方形に縮小して保存します。</p>
+                            </div>
                         </div>
-                        <div class="icon-preview-row">
-                            <span class="hint">プレビュー:</span>
-                            <span id="iconStyle-preview" class="icon-preview" aria-hidden="true"></span>
+                        <div class="icon-actions">
+                            <h3>クリック時の動作</h3>
+                            <div class="settings-section">
+                                <label for="iconLeftClick-select">左クリック</label>
+                                <div class="select-wrapper">
+                                    <select id="iconLeftClick-select">
+                                        <option value="reading" selected>読み上げを開始/停止</option>
+                                        <option value="pause">読み上げを一時停止/再開</option>
+                                        <option value="capture">画面OCR読み上げを開始</option>
+                                        <option value="options">オプション画面を開く</option>
+                                    </select>
+                                </div>
+                            </div>
+
+                            <div class="settings-section">
+                                <label for="iconRightClick-select">右クリック</label>
+                                <div class="select-wrapper">
+                                    <select id="iconRightClick-select">
+                                        <option value="reading">読み上げを開始/停止</option>
+                                        <option value="pause">読み上げを一時停止/再開</option>
+                                        <option value="capture" selected>画面OCR読み上げを開始</option>
+                                        <option value="options">オプション画面を開く</option>
+                                    </select>
+                                </div>
+                            </div>
                         </div>
                     </div>
-                    <p class="hint" id="iconStyle-hint-character" hidden>
-                        今どのキャラクターで読み上げるかがページ上でわかります。画像はお使いのPCのVOICEVOXから取得し、外部へ送信されません。
-                        キャラクター画像の利用が規約で明示的に許可されているキャラクターのみ画像で表示し、それ以外はキャラクター名の頭文字で表示します。
-                    </p>
-                    <div id="customIcon-row" hidden>
-                        <input type="file" id="customIcon-file" accept="image/png,image/jpeg,image/webp,image/gif">
-                        <button type="button" id="customIcon-clear" class="secondary-btn">画像を削除</button>
-                        <p class="hint">PNG / JPEG / WebP / GIF、2MBまで。128px の正方形に縮小して保存します。</p>
-                    </div>
                 </div>
-
-                <div class="settings-section">
-                    <label for="iconSize-slider">アイコンサイズ: <span id="iconSize-value">32</span>px</label>
-                    <div class="slider-wrapper">
-                        <input type="range" id="iconSize-slider" min="16" max="128" step="1" value="32">
-                    </div>
-                </div>
-
-                <div class="settings-section">
-                    <label for="iconLeftClick-select">ページ内アイコンを左クリックしたときの動作</label>
-                    <div class="select-wrapper">
-                        <select id="iconLeftClick-select">
-                            <option value="reading" selected>読み上げを開始/停止</option>
-                            <option value="pause">読み上げを一時停止/再開</option>
-                            <option value="capture">画面OCR読み上げを開始</option>
-                            <option value="options">オプション画面を開く</option>
-                        </select>
-                    </div>
-                </div>
-
-                <div class="settings-section">
-                    <label for="iconRightClick-select">ページ内アイコンを右クリックしたときの動作</label>
-                    <div class="select-wrapper">
-                        <select id="iconRightClick-select">
-                            <option value="reading">読み上げを開始/停止</option>
-                            <option value="pause">読み上げを一時停止/再開</option>
-                            <option value="capture" selected>画面OCR読み上げを開始</option>
-                            <option value="options">オプション画面を開く</option>
-                        </select>
-                    </div>
-                    <p class="hint">この画面は、ツールバーの拡張機能アイコンを右クリックして「オプション」を選ぶと開けます。</p>
-                    <p class="hint">画面OCR（<strong>β版</strong>）は画像やPDFの文字を読み上げます。認識に時間がかかり、読み間違いが起こることがあります。範囲内の文字を直接取得できる場合はOCRを使いません。</p>
-                </div>
+                <p class="hint">この画面は、ツールバーの拡張機能アイコンを右クリックして「オプション」を選ぶと開けます。</p>
+                <p class="hint">画面OCR（<strong>β版</strong>）は画像やPDFの文字を読み上げます。認識に時間がかかり、読み間違いが起こることがあります。範囲内の文字を直接取得できる場合はOCRを使いません。</p>
 
                 <section class="settings-section shortcuts" aria-labelledby="shortcut-title">
                     <div class="shortcut-heading">

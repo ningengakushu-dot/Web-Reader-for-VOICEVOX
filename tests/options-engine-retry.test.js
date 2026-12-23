@@ -14,7 +14,7 @@ const source = fs.readFileSync(path.join(root, 'options.js'), 'utf8');
 const ELEMENT_IDS = [
     'speaker-select', 'save-btn', 'reset-btn', 'status-msg', 'loader',
     'iconLeftClick-select', 'edit-shortcuts', 'reading-key', 'capture-key',
-    'iconRightClick-select', 'iconStyle-select', 'iconStyle-preview', 'iconStyle-hint-character',
+    'iconRightClick-select', 'icon-styles', 'iconStyle-preview', 'iconStyle-hint-character',
     'customIcon-row', 'customIcon-file', 'customIcon-clear',
     'speed-slider', 'speed-value', 'pitch-slider', 'pitch-value', 'intonation-slider',
     'intonation-value', 'volume-slider', 'volume-value', 'pause-slider', 'pause-value',
@@ -71,6 +71,9 @@ class MockElement {
 function openOptionsPage() {
     const page = { engineUp: false };
     const elements = Object.fromEntries(ELEMENT_IDS.map((id) => [id, new MockElement(id)]));
+    const styleChoices = ['dot', 'app', 'character', 'custom'].map(value => ({ value, checked: false }));
+    elements['icon-styles'].elements = styleChoices;
+    elements['icon-styles'].querySelector = () => styleChoices.find(choice => choice.checked);
     for (const id of ['speed-slider', 'pitch-slider', 'intonation-slider', 'volume-slider', 'pause-slider']) {
         Object.assign(elements[id], { min: '0', max: '2', value: '1' });
     }

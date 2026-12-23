@@ -55,7 +55,11 @@ document.addEventListener('DOMContentLoaded', () => {
     refreshShortcuts();
 
     const iconRightClickSelect = document.getElementById('iconRightClick-select');
-    const iconStyleSelect = document.getElementById('iconStyle-select');
+    const iconStyles = document.getElementById('icon-styles');
+    function selectedIconStyle() {
+        const value = iconStyles.querySelector('input:checked')?.value;
+        return ICON_STYLE_VALUES.includes(value) ? value : SETTING_DEFAULTS.iconStyle;
+    }
     const iconStylePreview = document.getElementById('iconStyle-preview');
     const iconStyleHintCharacter = document.getElementById('iconStyle-hint-character');
     const customIconRow = document.getElementById('customIcon-row');
@@ -167,8 +171,8 @@ document.addEventListener('DOMContentLoaded', () => {
             iconRightClickSelect.value = actionValue(result.iconRightClickAction, 'capture');
 
             const savedStyle = result.iconStyle;
-            iconStyleSelect.value = ICON_STYLE_VALUES.includes(savedStyle)
-                ? savedStyle : SETTING_DEFAULTS.iconStyle;
+            const style = ICON_STYLE_VALUES.includes(savedStyle) ? savedStyle : SETTING_DEFAULTS.iconStyle;
+            for (const choice of iconStyles.elements) choice.checked = choice.value === style;
             pendingCustomIcon = isSafeRasterDataUrl(result[CUSTOM_ICON_STORAGE_KEY])
                 ? result[CUSTOM_ICON_STORAGE_KEY] : null;
             updateIconStyleUI(sanitizeCharacterIcon(result[CHARACTER_ICON_STORAGE_KEY]));
@@ -477,7 +481,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // 選択中の見た目に応じて、補足説明・画像指定欄・プレビューの表示を切り替える。
     function updateIconStyleUI(characterIcon) {
-        const style = iconStyleSelect.value;
+        const style = selectedIconStyle();
         iconStyleHintCharacter.hidden = style !== 'character';
         customIconRow.hidden = style !== 'custom';
         renderIconPreview(style, characterIcon);
@@ -506,12 +510,12 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
-    iconStyleSelect.addEventListener('change', async () => {
+    iconStyles.addEventListener('change', async () => {
         updateIconStyleUI(null);
-        if (iconStyleSelect.value === 'character') {
+        if (selectedIconStyle() === 'character') {
             // プレビューのために先読みする。失敗しても保存時に再取得するので無視してよい。
             const icon = await buildCharacterIcon().catch(() => null);
-            if (iconStyleSelect.value === 'character') updateIconStyleUI(icon);
+            if (selectedIconStyle() === 'character') updateIconStyleUI(icon);
         }
     });
 
@@ -653,8 +657,7 @@ document.addEventListener('DOMContentLoaded', () => {
             s.valueEl.textContent = Number(val).toFixed(s.decimals);
         }
         Object.assign(settings, clickSettings());
-        settings.iconStyle = ICON_STYLE_VALUES.includes(iconStyleSelect.value)
-            ? iconStyleSelect.value : SETTING_DEFAULTS.iconStyle;
+        settings.iconStyle = selectedIconStyle();
         settings[CUSTOM_ICON_STORAGE_KEY] = isSafeRasterDataUrl(pendingCustomIcon)
             ? pendingCustomIcon : null;
 

@@ -60,7 +60,7 @@ class MockElement {
 const ids = [
     'speaker-select', 'save-btn', 'reset-btn', 'status-msg', 'loader',
     'iconLeftClick-select', 'edit-shortcuts', 'reading-key', 'capture-key',
-    'iconRightClick-select', 'iconStyle-select', 'iconStyle-preview', 'iconStyle-hint-character',
+    'iconRightClick-select', 'icon-styles', 'iconStyle-preview', 'iconStyle-hint-character',
     'customIcon-row', 'customIcon-file', 'customIcon-clear',
     'speed-slider', 'speed-value', 'pitch-slider', 'pitch-value', 'intonation-slider',
     'intonation-value', 'volume-slider', 'volume-value', 'pause-slider', 'pause-value',
@@ -69,13 +69,15 @@ const ids = [
     'engine-path-copy'
 ];
 const elements = Object.fromEntries(ids.map((id) => [id, new MockElement(id)]));
+const styleChoices = ['dot', 'app', 'character', 'custom'].map(value => ({ value, checked: false }));
+elements['icon-styles'].elements = styleChoices;
+elements['icon-styles'].querySelector = () => styleChoices.find(choice => choice.checked);
 Object.assign(elements['speed-slider'], { min: '0.5', max: '2.0', value: '1.0' });
 Object.assign(elements['pitch-slider'], { min: '-0.15', max: '0.15', value: '0' });
 Object.assign(elements['intonation-slider'], { min: '0', max: '2', value: '1' });
 Object.assign(elements['volume-slider'], { min: '0', max: '2', value: '1' });
 Object.assign(elements['pause-slider'], { min: '0', max: '2', value: '1' });
 Object.assign(elements['iconSize-slider'], { min: '16', max: '64', value: '16' });
-elements['iconStyle-select'].value = 'custom';
 elements['iconRightClick-select'].value = 'capture';
 
 let domReady;
@@ -388,6 +390,15 @@ setTimeout(async () => {
         assert.notStrictEqual(elements['engine-setup'].open, true,
             'a failed connection must not push the advanced setup at the user');
 
+        assert.equal(styleChoices.find(choice => choice.checked).value, 'custom');
+        assert.equal(elements['customIcon-row'].hidden, false);
+        for (const choice of styleChoices) choice.checked = choice.value === 'app';
+        await elements['icon-styles'].listeners.change();
+        assert.equal(elements['customIcon-row'].hidden, true);
+        assert.match(elements['iconStyle-preview'].style.backgroundImage, /images\/icon128\.png/);
+        for (const choice of styleChoices) choice.checked = choice.value === 'dot';
+        await elements['icon-styles'].listeners.change();
+        assert.equal(elements['iconStyle-preview'].style.backgroundImage, '');
         assert.equal(elements['iconLeftClick-select'].value, 'reading');
         assert.equal(elements['iconRightClick-select'].value, 'capture');
         assert.equal(elements['reading-key'].children.map(el => el.textContent).join(''), shortcut);
