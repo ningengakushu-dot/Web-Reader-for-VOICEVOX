@@ -32,7 +32,6 @@ class VVRadioReader {
         this.ocrToastDismissTimer = null;
         // 登録したリスナー（deactivate でまとめて解除する）
         this.storageListeners = [];
-        this.keyboardShortcutListener = null;
         this.messageListener = null;
         this.pageShowListener = null;
         // OCR範囲選択オーバーレイへフォーカスを移す前にフォーカスを持っていた要素
@@ -58,7 +57,6 @@ class VVRadioReader {
             this.checkUpdateNotice();
         }
         this.setupMessageListener();
-        this.setupKeyboardShortcutFallback();
         this.setupPageShowReset();
     }
 
@@ -102,10 +100,6 @@ class VVRadioReader {
             try { chrome.storage.onChanged.removeListener(fn); } catch (e) { /* 無効化済み */ }
         }
         this.storageListeners = [];
-        if (this.keyboardShortcutListener) {
-            document.removeEventListener("keydown", this.keyboardShortcutListener, true);
-            this.keyboardShortcutListener = null;
-        }
         if (this.messageListener) {
             try { chrome.runtime.onMessage.removeListener(this.messageListener); } catch (e) { /* 無効化済み */ }
             this.messageListener = null;

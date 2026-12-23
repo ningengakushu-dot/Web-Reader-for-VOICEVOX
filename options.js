@@ -4,6 +4,40 @@ document.addEventListener('DOMContentLoaded', () => {
     const resetBtn = document.getElementById('reset-btn');
     const statusMsg = document.getElementById('status-msg');
     const loader = document.getElementById('loader');
+    const iconLeftClickSelect = document.getElementById('iconLeftClick-select');
+    const actionValue = (value, fallback) =>
+        ['reading', 'pause', 'capture', 'options'].includes(value) ? value : fallback;
+    function clickSettings() {
+        return {
+            iconLeftClickAction: actionValue(iconLeftClickSelect.value, 'reading'),
+            iconRightClickAction: actionValue(iconRightClickSelect.value, 'capture')
+        };
+    }
+
+    async function refreshShortcuts() {
+        let commands;
+        try {
+            commands = await chrome.commands.getAll();
+        } catch {
+            // Chrome側での確認・変更は読み込みに失敗しても利用できる。
+        }
+        for (const [id, name] of [['reading-key', 'toggle-reading'], ['capture-key', 'capture-ocr-reading']]) {
+            const key = document.getElementById(id);
+            key.textContent = commands ? commands.find(c => c.name === name)?.shortcut || '未設定' : '取得できません';
+        }
+    }
+    document.getElementById('edit-shortcuts').addEventListener('click', async () => {
+        try {
+            await chrome.tabs.create({ url: 'chrome://extensions/shortcuts' });
+        } catch {
+            showStatus('Chromeのアドレスバーに chrome://extensions/shortcuts を入力してください。', 'error');
+        }
+    });
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) refreshShortcuts();
+    });
+    refreshShortcuts();
+
     const iconRightClickSelect = document.getElementById('iconRightClick-select');
     const iconStyleSelect = document.getElementById('iconStyle-select');
     const iconStylePreview = document.getElementById('iconStyle-preview');
@@ -94,7 +128,7 @@ document.addEventListener('DOMContentLoaded', () => {
         // 保存済み設定の復元はエンジンの起動状態に依存しない。
         // キャラクター一覧の取得失敗でスライダーやアイコン設定まで初期化されないよう、
         // storage の読み出しを先に済ませてから一覧の取得を試みる。
-        const storageKeys = ['speakerId', 'iconRightClickAction', 'iconStyle',
+        const storageKeys = ['speakerId', 'iconLeftClickAction', 'iconRightClickAction', 'iconStyle',
             CHARACTER_ICON_STORAGE_KEY, CUSTOM_ICON_STORAGE_KEY, ...sliders.map(s => s.key)];
         let result = {};
         try {
@@ -113,7 +147,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 s.valueEl.textContent = Number(value).toFixed(s.decimals);
             }
             // 既定は「画面OCR読み上げを開始」（content.js 側の既定値と揃える）
-            iconRightClickSelect.value = result.iconRightClickAction === 'options' ? 'options' : 'capture';
+            iconLeftClickSelect.value = actionValue(result.iconLeftClickAction, 'reading');
+            iconRightClickSelect.value = actionValue(result.iconRightClickAction, 'capture');
 
             const savedStyle = result.iconStyle;
             iconStyleSelect.value = ICON_STYLE_VALUES.includes(savedStyle)
@@ -585,7 +620,12 @@ document.addEventListener('DOMContentLoaded', () => {
     saveBtn.addEventListener('click', async () => {
         const speakerId = parseInt(speakerSelect.value, 10);
         if (isNaN(speakerId)) {
-            showStatus('キャラクターを選択してください。', 'error');
+            try {
+                await chrome.storage.local.set(clickSettings());
+                showStatus('クリック操作を保存しました。', 'success');
+            } catch {
+                showStatus('クリック操作の保存に失敗しました。', 'error');
+            }
             return;
         }
 
@@ -596,7 +636,7 @@ document.addEventListener('DOMContentLoaded', () => {
             s.slider.value = val;
             s.valueEl.textContent = Number(val).toFixed(s.decimals);
         }
-        settings.iconRightClickAction = iconRightClickSelect.value === 'options' ? 'options' : 'capture';
+        Object.assign(settings, clickSettings());
         settings.iconStyle = ICON_STYLE_VALUES.includes(iconStyleSelect.value)
             ? iconStyleSelect.value : SETTING_DEFAULTS.iconStyle;
         settings[CUSTOM_ICON_STORAGE_KEY] = isSafeRasterDataUrl(pendingCustomIcon)

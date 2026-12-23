@@ -47,6 +47,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             enqueueTexts(message.texts, message.settings);
             sendResponse({ success: true });
             break;
+        case 'TOGGLE_PAUSE_AUDIO':
+            togglePlaybackPause().then(paused => sendResponse({ success: true, paused }))
+                .catch(() => sendResponse({ success: false, error: "再生中の音声がありません" }));
+            return true;
         case 'STOP_AUDIO':
             stopAll();
             sendResponse({ success: true });

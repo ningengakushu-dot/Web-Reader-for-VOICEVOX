@@ -59,6 +59,7 @@ class MockElement {
 
 const ids = [
     'speaker-select', 'save-btn', 'reset-btn', 'status-msg', 'loader',
+    'iconLeftClick-select', 'edit-shortcuts', 'reading-key', 'capture-key',
     'iconRightClick-select', 'iconStyle-select', 'iconStyle-preview', 'iconStyle-hint-character',
     'customIcon-row', 'customIcon-file', 'customIcon-clear',
     'speed-slider', 'speed-value', 'pitch-slider', 'pitch-value', 'intonation-slider',

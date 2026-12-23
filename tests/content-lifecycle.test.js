@@ -72,14 +72,14 @@ vm.runInContext(source, context, { filename: 'content-modules.js' });
 const first = context.window.__vvRadioReaderInstance;
 assert.ok(first);
 assert.equal(runtimeListeners.size, 1);
-assert.equal(documentListeners.count('keydown'), 1);
+assert.equal(documentListeners.count('keydown'), 0);
 assert.equal(windowListeners.count('pageshow'), 1);
 
 // 生きている content script へ再注入しても、インスタンスやリスナーを増やさない。
 vm.runInContext(source, context, { filename: 'content-modules.js#reinjected' });
 assert.strictEqual(context.window.__vvRadioReaderInstance, first);
 assert.equal(runtimeListeners.size, 1);
-assert.equal(documentListeners.count('keydown'), 1);
+assert.equal(documentListeners.count('keydown'), 0);
 assert.equal(windowListeners.count('pageshow'), 1);
 
 // stale インスタンスなら古いリスナーを外したうえで新しいインスタンスへ置き換える。
@@ -88,7 +88,7 @@ vm.runInContext(source, context, { filename: 'content-modules.js#stale-replaced'
 const second = context.window.__vvRadioReaderInstance;
 assert.notStrictEqual(second, first);
 assert.equal(runtimeListeners.size, 1);
-assert.equal(documentListeners.count('keydown'), 1);
+assert.equal(documentListeners.count('keydown'), 0);
 assert.equal(windowListeners.count('pageshow'), 1);
 
 // bfcache 復帰時は「再生中」のローカル状態を必ず待機へ戻す。

@@ -11,13 +11,17 @@ const notifications = [];
 class MockAudio {
     constructor(url) { this.url = url; this.error = { code: 3, message: 'decode failed' }; }
     play() {
+        if (audioMode === 'hold') {
+            this.plays = (this.plays || 0) + 1;
+            return Promise.resolve();
+        }
         setImmediate(() => {
             if (audioMode === 'error') this.onerror?.({ type: 'error' });
             else this.onended?.();
         });
         return Promise.resolve();
     }
-    pause() {}
+    pause() { this.pauses = (this.pauses || 0) + 1; }
     removeAttribute() {}
     load() {}
 }
@@ -57,6 +61,26 @@ function enqueue(text) {
 const wait = () => new Promise((resolve) => setTimeout(resolve, 30));
 
 (async () => {
+    const control = type => new Promise(resolve =>
+        listener({ type, target: 'offscreen' }, { id: 'ext-id' }, resolve));
+    const toggle = () => control('TOGGLE_PAUSE_AUDIO');
+    assert.equal((await toggle()).success, false);
+    audioMode = 'hold';
+    await enqueue('pause test');
+    await wait();
+    const audio = vm.runInContext('currentAudio', context);
+    audio.currentTime = 2;
+    assert.equal((await toggle()).paused, true);
+    assert.equal(audio.pauses, 1);
+    assert.equal((await toggle()).paused, false);
+    assert.equal(audio.plays, 2);
+    assert.equal(audio.currentTime, 2);
+    assert.equal((await toggle()).paused, true);
+    await control('STOP_AUDIO');
+    assert.equal((await toggle()).success, false);
+    notifications.length = 0;
+    audioMode = 'error';
+
     let response = await enqueue('error case');
     assert.strictEqual(response.success, true);
     await wait();
