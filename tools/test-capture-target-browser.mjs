@@ -33,7 +33,6 @@ try {
             if (Date.now() > deadline) throw new Error('extension service worker did not initialize');
             await new Promise(resolve => setTimeout(resolve, 10));
         }
-        await chrome.storage.local.set({ readerConsentVersion: 1 });
         // エンジンやOCRへ実データを送らず、画像を渡したかだけ記録する。
         globalThis.fetch = async () => new Response('', { status: 503 });
         globalThis.captureProbe = { messages: [], calls: 0, pause: false };

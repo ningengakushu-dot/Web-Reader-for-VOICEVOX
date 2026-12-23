@@ -105,7 +105,7 @@ try {
     let worker = context.serviceWorkers()[0]
         || await context.waitForEvent('serviceworker', { timeout: 8000 });
     await worker.evaluate(async () => {
-        await chrome.storage.local.set({ synthesisMode: 'auto', speakerId: 1, readerConsentVersion: 1 });
+        await chrome.storage.local.set({ synthesisMode: 'auto', speakerId: 1 });
         globalThis.stopProbe = [];
         chrome.runtime.onMessage.addListener(message => {
             if (message.type !== 'STOP_ALL' || typeof stopAllForTab !== 'function') stopProbe.push(message.type);

@@ -17,24 +17,6 @@
         </header>
 
         <main>
-            <section class="settings-group" id="reader-privacy" aria-labelledby="privacy-heading" hidden>
-                <h2 class="group-title" id="privacy-heading">はじめに</h2>
-                <div id="consent-explanation">
-                    <p>選んだ文章は、このパソコンのVOICEVOXが読み上げます。<br>
-                    画像やPDFを読むときは、今のタブの見える部分全体を一時的に撮影します。<br>
-                    <strong>文章や画像は外部に送りません。</strong></p>
-                    <details>
-                        <summary>詳しく見る</summary>
-                        <p>画像から文字を読み取るときは、ページのアドレスを確認し、選んだ範囲の外も含めて撮影します。PDFなどでは範囲を選ぶ前に撮影することがあります。</p>
-                        <p>文字はブラウザ内で読み取ります。別のタブに渡す画像は、受け取り時に一時保存先から削除します。受け取られなかった画像は次の撮影やブラウザの終了まで残ることがあります。</p>
-                        <p>設定とアイコンはこのパソコンに保存します。同意前も、接続の確認や声の一覧の取得のため、このパソコンのVOICEVOXに問い合わせます。設定画面の下でいつでも同意を取り消せます。</p>
-                    </details>
-                </div>
-                <button type="button" id="reader-accept" hidden>同意して使う</button>
-                <button type="button" id="reader-decline" class="link-btn" hidden>同意しない</button>
-            </section>
-            <p id="reader-status" role="status" tabindex="-1"></p>
-
             <section class="settings-group">
                 <h2 class="group-title">VOICEVOX 音声設定</h2>
 
@@ -180,7 +162,8 @@
         </main>
 
         <footer>
-            <button type="button" id="reader-revoke" class="link-btn" hidden>同意を取り消して停止する</button>
+            <p><button type="button" id="reader-toggle" class="link-btn" hidden></button></p>
+            <p id="reader-status" role="status"></p>
             <p>キーボードショートカット（既定: 読み上げ Alt+Shift+U / 画面OCR読み上げ Alt+Shift+O）は <code>chrome://extensions/shortcuts</code> で確認・変更できます。</p>
             <p><a href="https://github.com/ningengakushu-dot/Web-Reader-for-VOICEVOX/blob/main/docs/PRIVACY.md" target="_blank" rel="noopener noreferrer">プライバシーポリシー</a></p>
             <p><a id="store-review" href="https://chromewebstore.google.com/detail/web-reader-for-voicevox/ilcfondcjhaalpcghnhcejioopcbhhla/reviews" target="_blank" rel="noopener noreferrer">ストアで評価する</a></p>

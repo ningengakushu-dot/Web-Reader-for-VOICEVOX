@@ -7,7 +7,7 @@
 Webページで選択した文字や画像・PDF内の文字を、使っているPCの VOICEVOX で読み上げます。Chrome 119 以降が必要です。読み上げる前に [VOICEVOX の公式サイト](https://voicevox.hiroshiba.jp/) から VOICEVOX を入手し、同じPCで起動してください。Web Reader for VOICEVOX は VOICEVOX と連携する個人開発の無料拡張機能です。
 
 **はじめて使うとき・以前の版から更新したとき**
-設定画面でデータの取り扱いを確認し、「同意して使う」を押してください。設定からいつでも同意を取り消せます。音声合成は通常方式が既定です。対応エンジンと話者では設定から試験的なストリーミングを選べます。複数文や非対応時は通常方式を使います。
+設定で読み上げと画面取得をオフにできます。音声合成は通常方式が既定です。対応エンジンと話者では設定から試験的なストリーミングを選べます。複数文や非対応時は通常方式を使います。
 
 **選択した文字を読む**
 Webページで文字を選び、`Alt+Shift+U` または右クリックメニューで読み上げます。
@@ -45,7 +45,7 @@ Webページで文字を選び、`Alt+Shift+U` または右クリックメニュ
 | `activeTab` | ツールバー、キーボードショートカット、右クリックメニューから操作したとき、表示中タブの文字取得・範囲指定・画面OCRを行います。 |
 | `scripting` | ユーザーが操作したタブに同梱のスクリプトを注入し、選択文字の取得と範囲選択を提供します。更新前から開いていたページへの再注入や、キャプチャ前後の対象ドキュメント確認にも使います。 |
 | `contextMenus` | 右クリックメニューに選択読み上げと画面OCRの操作を提供します。 |
-| `storage` | 同意状態・音声・アイコンの設定を端末のストレージに保持します。PDF 等の別タブ方式ではキャプチャ画像をセッションストレージで一時的に受け渡します。 |
+| `storage` | 読み上げのオン・オフや音声・アイコンの設定を端末のストレージに保持します。PDF 等の別タブ方式ではキャプチャ画像をセッションストレージで一時的に受け渡します。 |
 | `offscreen` | MV3 のオフスクリーンドキュメントで VOICEVOX の合成音声を再生し、同梱の Tesseract.js でブラウザ内の OCR を実行します。 |
 | `http://127.0.0.1:50021/*` | 同じ端末で動く VOICEVOX のローカル API に読み上げる文字を渡し、話者情報や合成音声を受け取ります。 |
 | `<all_urls>` | ページ内アイコンから選択読み上げや範囲指定を起動するため、対象ページでコンテンツスクリプトを動かします。ページ内アイコンは Chrome の `activeTab` が付与されるブラウザ操作に該当しないため、このアイコンからユーザーが画面OCRを指示した場合の `tabs.captureVisibleTab` にホスト権限を使用します。 |
@@ -54,16 +54,18 @@ Webページで文字を選び、`Alt+Shift+U` または右クリックメニュ
 
 ## 審査担当者向けの確認手順
 
-> This Japanese text-to-speech extension requires a locally running VOICEVOX instance at http://127.0.0.1:50021. Install and start VOICEVOX from https://voicevox.hiroshiba.jp/. An account is unnecessary. Open Options and click “同意して使う” after reviewing the data disclosure. To withdraw consent, click “同意を取り消して停止する”. Select “こんにちは。” in a normal web page and press Alt+Shift+U. To test OCR, press Alt+Shift+O and drag over Japanese text in a sample image. With a PDF viewer, select the area in the capture tab, check or edit the recognized text and click “Read aloud.” Use nonsensitive sample content. If a shortcut is unavailable, use the extension's context menu or check chrome://extensions/shortcuts.
+> This Japanese text-to-speech extension requires a locally running VOICEVOX instance at http://127.0.0.1:50021. Install and start VOICEVOX from https://voicevox.hiroshiba.jp/. An account is unnecessary. Select “こんにちは。” in a normal web page and press Alt+Shift+U. To test OCR, press Alt+Shift+O and drag over Japanese text in a sample image. With a PDF viewer, select the area in the capture tab, check or edit the recognized text and click “Read aloud.” Use nonsensitive sample content. If a shortcut is unavailable, use the extension's context menu or check chrome://extensions/shortcuts.
 
 Google は専用のテスト手順欄を必須としていません。外部アプリの入手先と起動条件は公開の掲載説明と上記手順の双方に含めます。[Chrome ウェブストアのテスト手順欄](https://developer.chrome.com/docs/webstore/cws-dashboard-test-instructions)
 
 ## 1.2.1 からの更新内容
 
-選択読み上げに加えて、範囲指定、画像・PDF の日本語 OCR、アイコンの移動と外観変更、対応環境でのストリーミングを追加しました。初回にデータの取り扱いを確認できます。表の順序、改行と括弧の間、長文の先読み、停止後の再開を改善しました。
+選択読み上げに加えて、範囲指定、画像・PDF の日本語 OCR、アイコンの移動と外観変更、対応環境でのストリーミングを追加しました。表の順序、改行と括弧の間、長文の先読み、停止後の再開を改善しました。
 
 ## 提出前の照合
 
-- 同じ ZIP の新規導入・更新を確認し、コミットと SHA-256 を記録する。説明・画像・最小 Chrome バージョン・権限・同意画面・データ利用申告を照合する。
+現候補は初回同意と更新案内を表示しないため提出保留。[開示要件](https://developer.chrome.com/docs/webstore/program-policies/disclosure-requirements)を満たす方法を提出前に確認する。
+
+- 同じ ZIP の新規導入・更新を確認し、コミットと SHA-256 を記録する。説明・画像・最小 Chrome バージョン・権限・データ利用申告を照合する。
 - 公開ポリシー URL が 1.4.7 と一致することを公開前に確認する。開発者ダッシュボードへの入力、提出、公開は別の作業として扱う。
 - 同梱のライセンスとモデルの変更通知を確認する。キャラクター画像は ZIP に含めず、端末内エンジンに問い合わせて表示する。

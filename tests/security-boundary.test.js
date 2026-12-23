@@ -23,7 +23,7 @@ function load(file, chrome) {
     const captureSender = { id: 'ext-id', url: 'chrome-extension://ext-id/capture.html?cid=123' };
     const offscreenSender = { id: 'ext-id', url: 'chrome-extension://ext-id/offscreen.html' };
 
-    const consent = { type: 'SET_READER_CONSENT', allowed: true };
+    const consent = { type: 'SET_READER_ENABLED', allowed: true };
     assert.equal(bg.validateRequest(consent, tabSender).ok, false);
     assert.equal(bg.validateRequest(consent, captureSender).ok, false);
     assert.equal(bg.validateRequest(consent, optionsSender).ok, true);

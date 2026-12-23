@@ -12,7 +12,7 @@ const constants = fs.readFileSync(path.join(root, 'constants.js'), 'utf8');
 const source = fs.readFileSync(path.join(root, 'options.js'), 'utf8');
 
 const ELEMENT_IDS = [
-    'reader-accept', 'reader-decline', 'reader-revoke', 'reader-status', 'reader-privacy',
+    'reader-toggle', 'reader-status',
     'speaker-select', 'save-btn', 'reset-btn', 'status-msg', 'loader', 'synthesisMode-select',
     'iconRightClick-select', 'iconStyle-select', 'iconStyle-preview', 'iconStyle-hint-character',
     'customIcon-row', 'customIcon-file', 'customIcon-clear',

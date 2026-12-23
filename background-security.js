@@ -87,7 +87,7 @@
             return { ok: true, request };
         }
 
-        if (request.type === "SET_READER_CONSENT") {
+        if (request.type === "SET_READER_ENABLED") {
             return isExtensionPage(sender, "options.html") && typeof request.allowed === "boolean"
                 ? { ok: true, request } : { ok: false, error: "設定画面で操作してください" };
         }

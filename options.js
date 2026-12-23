@@ -666,36 +666,28 @@ document.addEventListener('DOMContentLoaded', () => {
         saveBtn.disabled = show;
     }
 
-    const accept = document.getElementById('reader-accept');
-    const decline = document.getElementById('reader-decline');
-    const revoke = document.getElementById('reader-revoke');
-    const privacyStatus = document.getElementById('reader-status');
-    function reflectConsent(allowed) {
-        if (accept.hidden !== allowed) privacyStatus.textContent = '';
-        accept.hidden = decline.hidden = allowed;
-        revoke.hidden = !allowed;
-        document.getElementById('reader-privacy').hidden = allowed;
+    const toggle = document.getElementById('reader-toggle');
+    const readerStatus = document.getElementById('reader-status');
+    let enabled;
+    function reflectReaderState(value) {
+        enabled = value;
+        toggle.textContent = enabled ? '読み上げと画面取得をオフにする' : '読み上げと画面取得をオンにする';
+        toggle.hidden = false;
+        readerStatus.textContent = '';
     }
-    async function chooseConsent(allowed) {
-        accept.disabled = decline.disabled = revoke.disabled = true;
-        const result = await runtimeMessaging.requestOrNull({ type: 'SET_READER_CONSENT', allowed });
-        if (result?.success) {
-            reflectConsent(allowed);
-            privacyStatus.textContent = allowed ? '読み上げを有効にしました。元のページでお試しください。'
-                : '読み上げは無効です。';
-            privacyStatus.focus();
-        } else {
-            privacyStatus.textContent = '変更を完了できませんでした。設定画面を開き直してください。';
-        }
-        accept.disabled = decline.disabled = revoke.disabled = false;
-    }
-    accept.addEventListener('click', () => chooseConsent(true));
-    decline.addEventListener('click', () => chooseConsent(false));
-    revoke.addEventListener('click', () => chooseConsent(false));
-    chrome.storage.local.get('readerConsentVersion').then(data => reflectConsent(data?.readerConsentVersion === 1))
-        .catch(() => reflectConsent(false));
+    toggle.addEventListener('click', async () => {
+        const allowed = !enabled;
+        toggle.disabled = true;
+        const result = await runtimeMessaging.requestOrNull({ type: 'SET_READER_ENABLED', allowed });
+        if (result?.success) reflectReaderState(allowed);
+        else readerStatus.textContent = '設定を変更できませんでした。';
+        toggle.disabled = false;
+    });
+    chrome.storage.local.get(['readerEnabled', 'readerConsentVersion']).then(data => {
+        if (enabled === undefined) reflectReaderState(data.readerEnabled ?? (data.readerConsentVersion !== 0));
+    }).catch(() => { readerStatus.textContent = '設定を読み込めませんでした。'; });
     chrome.storage.onChanged?.addListener((changes, area) => {
-        if (area === 'local' && changes.readerConsentVersion) reflectConsent(changes.readerConsentVersion.newValue === 1);
+        if (area === 'local' && changes.readerEnabled) reflectReaderState(changes.readerEnabled.newValue !== false);
     });
     initEnginePanel();
     init();

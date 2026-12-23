@@ -76,14 +76,14 @@
     });
 
     chrome.storage.onChanged.addListener((changes, area) => {
-        if (area !== "local" || !changes.readerConsentVersion || changes.readerConsentVersion.newValue === 1) return;
+        if (area !== "local" || !changes.readerEnabled || changes.readerEnabled.newValue !== false) return;
         revoked = true;
         ocrGeneration++;
         terminateWorkers();
         image.removeAttribute("src");
         resultText.value = "";
         speakBtn.disabled = ocrAllBtn.disabled = true;
-        showBanner("利用への同意が取り消されたため、画像と認識結果を消去しました。");
+        showBanner("読み上げがオフになったため、画像と認識結果を消去しました。");
     });
 
     // background が保存したキャプチャ画像を storage.session から読み込む

@@ -217,7 +217,7 @@ try {
             if (["OCR_PROGRESS", "OCR_COMPLETE", "PLAYBACK_STARTED", "PLAYBACK_ENDED", "PLAYBACK_ERROR"]
                 .includes(message.type)) illustrationTestEvents.push(message);
         });
-        await chrome.storage.local.set({ speakerId: 1, readerConsentVersion: 1 });
+        await chrome.storage.local.set({ speakerId: 1 });
     });
     const readEvent = type => worker.evaluate(type => illustrationTestEvents.find(message => message.type === type), type);
     const page = await browser.newPage();

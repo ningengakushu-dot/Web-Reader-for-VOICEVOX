@@ -1,18 +1,18 @@
-const CONSENT_VERSION = 1;
-let privacyRevision = 0;
+let readerRevision = 0;
 
-async function hasReaderConsent() {
-    const revision = privacyRevision;
+async function isReaderEnabled() {
+    const revision = readerRevision;
     try {
-        const data = await chrome.storage.local.get("readerConsentVersion");
-        return revision === privacyRevision && data.readerConsentVersion === CONSENT_VERSION;
+        // 旧候補版で明示的に停止した利用者の選択は、新しい設定を変更するまで維持する。
+        const data = await chrome.storage.local.get(["readerEnabled", "readerConsentVersion"]);
+        return revision === readerRevision && (data.readerEnabled ?? (data.readerConsentVersion !== 0));
     } catch {
         return false;
     }
 }
 
-async function ensureReaderConsent() {
-    if (await hasReaderConsent()) return true;
+async function ensureReaderEnabled() {
+    if (await isReaderEnabled()) return true;
     await chrome.runtime.openOptionsPage();
     return false;
 }
@@ -35,9 +35,9 @@ function takeCapture(captureId) {
     });
 }
 
-async function setReaderConsent(allowed) {
-    await chrome.storage.local.set({ readerConsentVersion: allowed ? CONSENT_VERSION : 0 });
-    privacyRevision++;
+async function setReaderEnabled(allowed) {
+    await chrome.storage.local.set({ readerEnabled: allowed });
+    readerRevision++;
     if (allowed) return;
     for (const start of pendingVoiceStarts.values()) {
         start.cancelled = true;
@@ -152,7 +152,7 @@ chrome.runtime.onInstalled.addListener((details) => {
 
 // コンテキストメニューがクリックされた時の処理
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
-    if (!await ensureReaderConsent()) return;
+    if (!await ensureReaderEnabled()) return;
     if (info.menuItemId === "read-selected-text" && info.selectionText && tab?.id) {
         const options = { frameId: Number.isInteger(info.frameId) ? info.frameId : 0 };
         sendMessageWithInjection(
@@ -190,7 +190,7 @@ function captureTargetChangedError() {
 // 画像をOCR／表示画面へ渡すまで変更イベントも監視し、一度でも変われば破棄する。
 function createCaptureTargetGuard(tab, documentId) {
     const { id, windowId, url } = tab;
-    const revision = privacyRevision;
+    const revision = readerRevision;
     let changed = false;
     const onActivated = info => {
         if (info.windowId === windowId && info.tabId !== id) changed = true;
@@ -206,7 +206,7 @@ function createCaptureTargetGuard(tab, documentId) {
     for (const [event, listener] of listeners) event.addListener(listener);
 
     async function check() {
-        if (changed || revision !== privacyRevision || !Number.isInteger(id)
+        if (changed || revision !== readerRevision || !Number.isInteger(id)
             || !Number.isInteger(windowId) || !/^(https?|file):/i.test(url || "")) {
             throw captureTargetChangedError();
         }
@@ -231,7 +231,7 @@ function createCaptureTargetGuard(tab, documentId) {
             changed = true;
             throw captureTargetChangedError();
         }
-        if (changed || revision !== privacyRevision) throw captureTargetChangedError();
+        if (changed || revision !== readerRevision) throw captureTargetChangedError();
     }
 
     return {
@@ -266,7 +266,7 @@ function reportCaptureFailure(tab, error) {
 // content script を注入できない通常ページ（PDFビューア等）:
 // 従来どおり capture.html タブでの範囲選択にフォールバックする。
 async function startCaptureOcr(tab) {
-    if (!tab || tab.id == null || !await ensureReaderConsent()) return;
+    if (!tab || tab.id == null || !await ensureReaderEnabled()) return;
     const guard = createCaptureTargetGuard(tab);
     try {
         await guard.check();
@@ -300,9 +300,9 @@ async function startCaptureOcr(tab) {
 // 固定キーへの上書き保存なので並行実行しても last-write-wins となり、
 // 追い越された側のタブは captureId の不一致で明示的なエラーを表示できる。
 async function startCaptureOcrInTab(tab, existingGuard) {
-    if (!await hasReaderConsent()) return;
+    if (!await isReaderEnabled()) return;
     const guard = existingGuard || createCaptureTargetGuard(tab);
-    const revision = privacyRevision;
+    const revision = readerRevision;
     let captureStored = false;
     let captureId;
     try {
@@ -317,7 +317,7 @@ async function startCaptureOcrInTab(tab, existingGuard) {
         captureId = typeof crypto?.randomUUID === "function"
             ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
         await withCapture(async () => {
-            if (revision !== privacyRevision || !await hasReaderConsent()) throw captureTargetChangedError();
+            if (revision !== readerRevision || !await isReaderEnabled()) throw captureTargetChangedError();
             await chrome.storage.session.set({
                 [CAPTURE_STORAGE_KEY]: { captureId, dataUrl, createdAt: Date.now() }
             });
@@ -375,7 +375,7 @@ function beginRegion(tabId, documentId) {
     cancelCompletions();
     cancelPreparingRegions();
     return withRegion(async previous => {
-        if (!await ensureReaderConsent()) throw new Error("設定画面で読み上げの利用に同意してください。");
+        if (!await ensureReaderEnabled()) throw new Error("設定で読み上げがオフになっています。");
         if (previous && previous.tabId !== tabId) finishRegion(previous);
         const region = { tabId, documentId, requestId: ++ocrRequestSeq };
         activeRegion = null;
@@ -440,7 +440,7 @@ async function captureAndRecognizeRegion(request, tab, documentId) {
         region = request.regionId == null ? await beginRegion(tab.id, documentId)
             : await withRegion(current => current?.tabId === tab.id && current.documentId === documentId
                 && current.requestId === request.regionId ? current : null);
-        if (request.regionId != null && !await hasReaderConsent()) return false;
+        if (request.regionId != null && !await isReaderEnabled()) return false;
         if (!isCurrent()) return false;
         const { requestId } = region;
         let dataUrl = await guard.capture();
@@ -604,7 +604,7 @@ async function handleShortcutRequest(tabId, source) {
 // 準備・再生中のタブでは、選択フレームを探す前に停止を受け付ける。
 async function dispatchToggleReading(tabId) {
     if (tabId == null) return;
-    if (!await ensureReaderConsent()) return;
+    if (!await ensureReaderEnabled()) return;
     if (Number.isInteger(await getLatestOcrRequest(tabId))) {
         await invalidatePendingOcr(tabId);
         return;
@@ -626,7 +626,7 @@ async function dispatchToggleReading(tabId) {
     }
 
     // 注入待ちに別経路から新しい読み上げが始まった場合は、その要求を優先する。
-    if (pendingVoiceStarts.has(tabId) || playbackOwner?.tabId === tabId || !await hasReaderConsent()) return;
+    if (pendingVoiceStarts.has(tabId) || playbackOwner?.tabId === tabId || !await isReaderEnabled()) return;
     await sendMessageWithInjection(
         tabId,
         { type: "TOGGLE_READING" },

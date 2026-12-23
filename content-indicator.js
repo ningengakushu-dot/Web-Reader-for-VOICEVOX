@@ -21,7 +21,7 @@ content.parts.indicator = {
             // detached になった indicator を触らないよう早期に抜ける。
             if (!this.active || !this.indicator) return;
             if (namespace !== 'local') return;
-            if (changes.readerConsentVersion && changes.readerConsentVersion.newValue !== 1) {
+            if (changes.readerEnabled && changes.readerEnabled.newValue === false) {
                 this.regionReadGeneration++;
                 this.removeOcrOverlay();
                 this.removeOcrToast();
@@ -166,9 +166,9 @@ content.parts.indicator = {
             e.preventDefault();
             try {
                 if (!this.active || !chrome.runtime?.id) return;
-                chrome.storage.local.get({ iconRightClickAction: "capture", readerConsentVersion: 0 }, (res) => {
+                chrome.storage.local.get({ iconRightClickAction: "capture", readerEnabled: null, readerConsentVersion: null }, (res) => {
                     if (!this.active || chrome.runtime.lastError) return;
-                    if (res.iconRightClickAction === "options" || res.readerConsentVersion !== 1) {
+                    if (res.iconRightClickAction === "options" || !(res.readerEnabled ?? (res.readerConsentVersion !== 0))) {
                         chrome.runtime.sendMessage({ type: "OPEN_OPTIONS" }, () => {
                             void chrome.runtime.lastError;
                         });

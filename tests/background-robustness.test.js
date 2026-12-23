@@ -8,7 +8,6 @@ let onMessage;
 const localData = {};
 const local = {
     get(keys, callback) {
-        if (keys === 'readerConsentVersion') return Promise.resolve({ readerConsentVersion: 1 });
         const result = Array.isArray(keys)
             ? Object.fromEntries(keys.map((k) => [k, localData[k]]))
             : { ...keys, ...localData };

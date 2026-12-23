@@ -61,7 +61,7 @@ function harness(hooks = {}) {
             setBadgeBackgroundColor: async () => {}, setTitle: async () => {}
         },
         storage: {
-            local: { get: async () => ({ readerConsentVersion: hooks.denied ? 0 : 1 }), set: async () => {}, remove: async () => {} },
+            local: { get: async () => ({ readerEnabled: !hooks.denied }), set: async () => {}, remove: async () => {} },
             session: {
                 get: async key => ({ [key]: h.session[key] }),
                 set: async value => { Object.assign(h.session, value); await hooks.store?.(h); },

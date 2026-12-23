@@ -73,11 +73,11 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     }
 
     switch (request.type) {
-        case "SET_READER_CONSENT":
-            respondWith(setReaderConsent(request.allowed), sendResponse);
+        case "SET_READER_ENABLED":
+            respondWith(setReaderEnabled(request.allowed), sendResponse);
             return true;
         case "TAKE_CAPTURE":
-            respondWith(hasReaderConsent().then(allowed => allowed ? takeCapture(request.captureId) : null),
+            respondWith(isReaderEnabled().then(allowed => allowed ? takeCapture(request.captureId) : null),
                 sendResponse, dataUrl => ({ success: !!dataUrl, dataUrl }));
             return true;
         case "CANCEL_REGION":
@@ -265,9 +265,9 @@ function queueVoiceStart(text, tabId, documentId, fromRegion = false) {
     return enqueueVoiceOperation(async () => {
         try {
             if (!isCurrent()) return cancelled;
-            if (!await ensureReaderConsent()) {
+            if (!await ensureReaderEnabled()) {
                 if (isCurrent()) notifyVoiceRequest(start, "PLAYBACK_STOPPED");
-                return { success: false, reported: true, consentRequired: true };
+                return { success: false, reported: true, readerDisabled: true };
             }
             const result = await chrome.storage.local.get(Object.keys(SETTING_DEFAULTS));
             if (!isCurrent()) return cancelled;

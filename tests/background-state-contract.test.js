@@ -5,14 +5,15 @@ const vm = require('node:vm');
 
 const root = path.join(__dirname, '..');
 
-function createHarness(initialSession = {}, { rejectEnqueue = false, beforeOffscreenReply, consent = 1 } = {}) {
+function createHarness(initialSession = {}, { rejectEnqueue = false, beforeOffscreenReply, consent } = {}) {
+    let readerEnabled;
     let onMessage;
     const sessionData = { ...initialSession };
     const tabMessages = [];
     const offscreenMessages = [];
     const local = {
         get(keys, callback) {
-        if (keys === 'readerConsentVersion') return Promise.resolve({ readerConsentVersion: consent });
+            if (keys.includes('readerEnabled')) return Promise.resolve({ readerEnabled, readerConsentVersion: consent });
             const value = Array.isArray(keys)
                 ? Object.fromEntries(keys.map((key) => [key, undefined]))
                 : { ...keys };
@@ -20,7 +21,7 @@ function createHarness(initialSession = {}, { rejectEnqueue = false, beforeOffsc
             return Promise.resolve(value);
         },
         set(value, callback) {
-            if (value.readerConsentVersion != null) consent = value.readerConsentVersion;
+            if (value.readerEnabled != null) readerEnabled = value.readerEnabled;
             callback?.(); return Promise.resolve();
         },
         remove(_key, callback) { callback?.(); return Promise.resolve(); }
@@ -193,8 +194,8 @@ function createHarness(initialSession = {}, { rejectEnqueue = false, beforeOffsc
         const h = createHarness({}, { consent: 0 });
         const tab = { id: 'ext-id', tab: { id: 19 }, frameId: 0, documentId: 'd1' };
         const options = { id: 'ext-id', url: 'chrome-extension://ext-id/options.html' };
-        const speak = () => h.send({ type: 'GENERATE_VOICE', text: '同意の確認' }, tab);
-        const choose = allowed => h.send({ type: 'SET_READER_CONSENT', allowed }, options);
+        const speak = () => h.send({ type: 'GENERATE_VOICE', text: '設定の確認' }, tab);
+        const choose = allowed => h.send({ type: 'SET_READER_ENABLED', allowed }, options);
         assert.equal((await speak()).success, false);
         assert.equal((await h.send({ type: 'BEGIN_REGION' }, tab)).success, false);
         assert.equal(h.offscreenMessages.length, 0);
