@@ -132,7 +132,15 @@ const stored = {
     vv_custom_icon: 'data:image/svg+xml;base64,PHN2Zz48c2NyaXB0PmFsZXJ0KDEpPC9zY3JpcHQ+PC9zdmc+',
     vv_character_icon: { name: 'x'.repeat(500), dataUrl: 'javascript:alert(1)' }
 };
+let onTabActivated;
+let shortcut = 'Alt+Shift+U';
+let opened;
 const chrome = {
+    commands: { async getAll() { return [{ name: 'toggle-reading', shortcut }]; } },
+    tabs: {
+        onActivated: { addListener(fn) { onTabActivated = fn; } },
+        async create({ url }) { opened = url; }
+    },
     runtime: {
         id: 'ext-id',
         lastError: null,
@@ -379,6 +387,19 @@ setTimeout(async () => {
             'a failed connection check must be reported');
         assert.notStrictEqual(elements['engine-setup'].open, true,
             'a failed connection must not push the advanced setup at the user');
+
+        assert.equal(elements['iconLeftClick-select'].value, 'reading');
+        assert.equal(elements['iconRightClick-select'].value, 'capture');
+        assert.equal(elements['reading-key'].textContent, shortcut);
+        assert.equal(elements['capture-key'].textContent, '未設定');
+        await elements['edit-shortcuts'].listeners.click();
+        assert.equal(opened, 'chrome://extensions/shortcuts');
+        shortcut = 'Alt+Shift+Y';
+        await onTabActivated();
+        assert.equal(elements['reading-key'].textContent, shortcut);
+        shortcut = '';
+        await onTabActivated();
+        assert.equal(elements['reading-key'].textContent, '未設定');
 
         await checkStaleResponseIsIgnored();
         await checkSpeakersRecoverOnReconnect();

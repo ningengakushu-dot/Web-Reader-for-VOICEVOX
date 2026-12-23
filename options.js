@@ -36,6 +36,7 @@ document.addEventListener('DOMContentLoaded', () => {
     document.addEventListener('visibilitychange', () => {
         if (!document.hidden) refreshShortcuts();
     });
+    chrome.tabs?.onActivated?.addListener(refreshShortcuts);
     refreshShortcuts();
 
     const iconRightClickSelect = document.getElementById('iconRightClick-select');
