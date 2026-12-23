@@ -23,7 +23,22 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         for (const [id, name] of [['reading-key', 'toggle-reading'], ['capture-key', 'capture-ocr-reading']]) {
             const key = document.getElementById(id);
-            key.textContent = commands ? commands.find(c => c.name === name)?.shortcut || '未設定' : '取得できません';
+            const shortcut = commands?.find(c => c.name === name)?.shortcut;
+            key.textContent = '';
+            if (!shortcut) {
+                key.textContent = commands ? '未設定' : '取得できません';
+                continue;
+            }
+            for (const [index, part] of shortcut.split('+').entries()) {
+                if (index) {
+                    const separator = document.createElement('span');
+                    separator.textContent = '+';
+                    key.appendChild(separator);
+                }
+                const cap = document.createElement('kbd');
+                cap.textContent = part;
+                key.appendChild(cap);
+            }
         }
     }
     document.getElementById('edit-shortcuts').addEventListener('click', async () => {

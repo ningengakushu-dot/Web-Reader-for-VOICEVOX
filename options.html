@@ -133,13 +133,34 @@
                     <p class="hint">画面OCR（<strong>β版</strong>）は画像やPDFの文字を読み上げます。認識に時間がかかり、読み間違いが起こることがあります。範囲内の文字を直接取得できる場合はOCRを使いません。</p>
                 </div>
 
-                <div class="settings-section">
-                    <h3>キーボードショートカット</h3>
-                    <p>読み上げを開始/停止　<kbd id="reading-key">確認中</kbd></p>
-                    <p>画面OCR読み上げ　<kbd id="capture-key">確認中</kbd></p>
-                    <button type="button" id="edit-shortcuts" class="link-btn">Chromeでショートカットキーを変更</button>
-                    <p class="hint">変更はChromeに保存されます。この画面に戻ると表示が更新されます。</p>
-                </div>
+                <section class="settings-section shortcuts" aria-labelledby="shortcut-title">
+                    <div class="shortcut-heading">
+                        <h3 id="shortcut-title">
+                            <svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+                                <rect x="2" y="5" width="20" height="14" rx="3"/>
+                                <path d="M6 9h.1M10 9h.1M14 9h.1M18 9h.1M6 12h.1M10 12h.1M14 12h.1M18 12h.1M9 15h6"/>
+                            </svg>
+                            キーボードショートカット
+                        </h3>
+                        <button type="button" id="edit-shortcuts" aria-label="Chromeでショートカットキーを変更（新しいタブ）">
+                            Chromeで変更
+                            <svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                                <path d="M9 2h5v5M14 2 7 9M6 3H3a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-3"/>
+                            </svg>
+                        </button>
+                    </div>
+                    <dl class="shortcut-list">
+                        <div>
+                            <dt>読み上げを開始/停止</dt>
+                            <dd id="reading-key">確認中</dd>
+                        </div>
+                        <div>
+                            <dt>画面OCR読み上げ</dt>
+                            <dd id="capture-key">確認中</dd>
+                        </div>
+                    </dl>
+                    <p class="hint">キーの変更はChromeに自動保存され、この画面に戻ると反映されます。</p>
+                </section>
             </section>
 
             <details id="engine-setup" class="engine-setup" hidden>

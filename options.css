@@ -48,6 +48,98 @@ h1 {
     margin-bottom: 24px;
 }
 
+.shortcuts {
+    border-top: 1px solid var(--border);
+    padding-top: 20px;
+}
+
+.shortcut-heading,
+.shortcut-list > div {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+
+.shortcut-heading h3,
+#edit-shortcuts {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+    color: var(--primary);
+    font-size: 15px;
+    font-weight: 600;
+}
+
+#edit-shortcuts {
+    padding: 8px 12px;
+    font-size: 13px;
+    border: 1px solid #cbb8cc;
+    border-radius: var(--radius);
+    background: var(--card-bg);
+    cursor: pointer;
+}
+
+#edit-shortcuts:hover {
+    background: #f8f2f8;
+    border-color: var(--primary);
+}
+
+#edit-shortcuts:focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
+}
+
+.shortcut-list {
+    margin: 12px 0 0;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    font-size: 14px;
+}
+
+.shortcut-list > div {
+    min-height: 30px;
+    padding: 10px 16px;
+}
+
+.shortcut-list > div + div {
+    border-top: 1px solid #eae7eb;
+}
+
+.shortcut-list dd {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+    margin: 0;
+    color: var(--text-muted);
+    font-size: 13px;
+}
+
+.shortcut-list kbd {
+    padding: 3px 8px;
+    color: var(--text);
+    font: 600 13px/18px 'Segoe UI', sans-serif;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-bottom-width: 2px;
+    border-radius: 5px;
+}
+
+.shortcuts .hint {
+    line-height: 1.6;
+    margin: 10px 0 0;
+}
+
+@media (max-width: 440px) {
+    .shortcut-list > div {
+        flex-direction: column;
+        align-items: flex-start;
+    }
+}
+
 /* 設定を役割ごとにまとめるセクション */
 .settings-group {
     margin-bottom: 28px;

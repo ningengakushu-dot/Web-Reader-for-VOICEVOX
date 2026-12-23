@@ -390,15 +390,16 @@ setTimeout(async () => {
 
         assert.equal(elements['iconLeftClick-select'].value, 'reading');
         assert.equal(elements['iconRightClick-select'].value, 'capture');
-        assert.equal(elements['reading-key'].textContent, shortcut);
+        assert.equal(elements['reading-key'].children.map(el => el.textContent).join(''), shortcut);
         assert.equal(elements['capture-key'].textContent, '未設定');
         await elements['edit-shortcuts'].listeners.click();
         assert.equal(opened, 'chrome://extensions/shortcuts');
         shortcut = 'Alt+Shift+Y';
         await onTabActivated();
-        assert.equal(elements['reading-key'].textContent, shortcut);
+        assert.equal(elements['reading-key'].children.map(el => el.textContent).join(''), shortcut);
         shortcut = '';
         await onTabActivated();
+        assert.equal(elements['reading-key'].children.length, 0);
         assert.equal(elements['reading-key'].textContent, '未設定');
 
         await checkStaleResponseIsIgnored();
