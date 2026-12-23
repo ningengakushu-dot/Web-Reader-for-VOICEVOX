@@ -367,7 +367,8 @@ select:focus-visible {
     pointer-events: none;
 }
 
-#icon-styles .character-tile { width: 75%; }
+#icon-styles .character-tile { width: 90%; }
+#icon-styles label:has(.character-tile):has(:checked)::after { top: -4px; right: -4px; }
 
 #dot-palette:not([hidden]) {
     display: grid;

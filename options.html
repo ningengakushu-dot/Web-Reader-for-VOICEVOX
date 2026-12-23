@@ -87,9 +87,21 @@
                                     <input type="radio" name="iconStyle" value="app" aria-label="このアプリのアイコン">
                                     <img src="images/icon128.png" alt="">
                                 </label>
-                                <label title="読み上げキャラクター">
-                                    <input type="radio" name="iconStyle" value="character" aria-label="読み上げキャラクター">
-                                    <img class="character-tile" src="images/icon-character.png" alt="">
+                                <label title="VOICEVOXの読み上げキャラクターを表示">
+                                    <input type="radio" name="iconStyle" value="character" aria-label="VOICEVOXの読み上げキャラクターを表示">
+                                    <svg class="character-tile" viewBox="0 0 60 54" aria-hidden="true">
+                                        <g stroke="#423451" stroke-width="1.5">
+                                            <path fill="#f6a7cb" d="M31 21Q28 5 43 6Q57 6 56 20L59 30L48 29L34 31Z"/>
+                                            <path fill="#fff0dd" d="M33 18Q42 18 45 10Q48 17 54 18V22A10.5 9 0 0 1 33 22Z"/>
+                                            <path d="M40 20v2m9-2v2m-6 3q1.5 2 3 0"/>
+                                            <path fill="#f06591" d="M39 7L33 2L31 10ZM39 7L45 2L46 10Z"/>
+                                            <path fill="#a6df6a" d="M4 35Q1 28 5 19Q9 12 16 12Q9 12 8 4Q17 3 19 11Q21 3 29 4Q28 11 22 12Q34 15 33 29L35 35Z"/>
+                                            <path fill="#fff0dd" d="M7 24Q15 23 17 16Q21 23 30 24V28A11.5 9 0 0 1 7 28Z"/>
+                                            <path stroke-width="2.2" d="M13 26v2m11-2v2"/>
+                                            <path fill="#ff8495" d="M16 31h5q-2.5 6-5 0Z"/>
+                                        </g>
+                                        <text x="30" y="51" text-anchor="middle" fill="#35274c" stroke="none" font-family="Arial,sans-serif" font-size="10.5" font-weight="900">VOICEVOX</text>
+                                    </svg>
                                 </label>
                                 <label title="画像を指定する">
                                     <input type="radio" name="iconStyle" value="custom" aria-label="画像を指定する">
@@ -110,7 +122,7 @@
                                 <input type="range" id="iconSize-slider" min="16" max="128" step="1" value="32">
                             </div>
                             <p class="hint" id="iconStyle-hint-character" hidden>
-                                今どのキャラクターで読み上げるかがページ上でわかります。画像はお使いのPCのVOICEVOXから取得し、外部へ送信されません。
+                                <a href="#speaker-select">VOICEVOXの読み上げキャラクターを選ぶ</a><br>選んだキャラクターをページ内アイコンに表示します。画像はお使いのPCのVOICEVOXから取得し、外部へ送信されません。
                                 キャラクター画像の利用が規約で明示的に許可されているキャラクターのみ画像で表示し、それ以外はキャラクター名の頭文字で表示します。
                             </p>
                             <div id="customIcon-row" hidden>
