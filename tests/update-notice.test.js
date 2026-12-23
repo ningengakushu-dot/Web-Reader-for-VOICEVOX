@@ -191,7 +191,7 @@ setImmediate(() => {
         let lastMessageCallback = null;
 
         const createDummyElement = () => ({
-            style: {},
+            style: { setProperty(key, value) { this[key] = value; } },
             classList: { add: () => {}, remove: () => {} },
             appendChild: () => {},
             setAttribute: () => {},
