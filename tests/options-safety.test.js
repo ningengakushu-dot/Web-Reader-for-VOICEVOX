@@ -60,7 +60,7 @@ class MockElement {
 const ids = [
     'speaker-select', 'save-btn', 'reset-btn', 'status-msg', 'loader',
     'iconLeftClick-select', 'edit-shortcuts', 'reading-key', 'capture-key',
-    'iconRightClick-select', 'icon-styles', 'iconStyle-preview', 'iconStyle-hint-character',
+    'iconRightClick-select', 'icon-styles', 'dot-palette', 'dot-color', 'dot-presets', 'iconStyle-preview', 'iconStyle-hint-character',
     'customIcon-row', 'customIcon-file', 'customIcon-clear',
     'speed-slider', 'speed-value', 'pitch-slider', 'pitch-value', 'intonation-slider',
     'intonation-value', 'volume-slider', 'volume-value', 'pause-slider', 'pause-value',
@@ -399,6 +399,13 @@ setTimeout(async () => {
         for (const choice of styleChoices) choice.checked = choice.value === 'dot';
         await elements['icon-styles'].listeners.change();
         assert.equal(elements['iconStyle-preview'].style.backgroundImage, '');
+        assert.equal(elements['dot-palette'].hidden, false);
+        assert.equal(elements['dot-presets'].children.length, 8);
+        elements['dot-presets'].children[2].listeners.click();
+        assert.equal(elements['iconStyle-preview'].style.backgroundColor, '#974bd6');
+        elements['dot-color'].value = '#123456';
+        elements['dot-color'].listeners.input();
+        assert.equal(elements['iconStyle-preview'].style.backgroundColor, '#123456');
         assert.equal(elements['iconLeftClick-select'].value, 'reading');
         assert.equal(elements['iconRightClick-select'].value, 'capture');
         assert.equal(elements['reading-key'].children.map(el => el.textContent).join(''), shortcut);

@@ -9,7 +9,7 @@ content.parts.indicator = {
     // アイコンのサイズと見た目をストレージから読み込んで適用し、変更をリアルタイムに反映する
     // （content script は constants.js を読み込まないため、キー名と既定値は直値で持つ）
     applyIconAppearance() {
-        const keys = ["iconLeftClickAction", "iconRightClickAction", "iconSize", "iconStyle", "vv_character_icon", "vv_custom_icon"];
+        const keys = ["iconLeftClickAction", "iconRightClickAction", "iconSize", "iconStyle", "dotColor", "vv_character_icon", "vv_custom_icon"];
         chrome.storage.local.get(keys, (res) => {
             if (!this.active || !this.indicator || chrome.runtime.lastError) return;
             this.applyIndicatorSize(res.iconSize || 32);
@@ -29,7 +29,7 @@ content.parts.indicator = {
 
             // 見た目のリアルタイム反映。設定画面での保存直後に開いているページへ即反映する。
             // 画像データは storage 側にしか無いため、変更があれば毎回まとめて読み直す。
-            if (changes.iconLeftClickAction || changes.iconRightClickAction || changes.iconStyle || changes.vv_character_icon || changes.vv_custom_icon) {
+            if (changes.iconLeftClickAction || changes.iconRightClickAction || changes.iconStyle || changes.dotColor || changes.vv_character_icon || changes.vv_custom_icon) {
                 chrome.storage.local.get(keys, (res) => {
                     if (!this.active || !this.indicator || chrome.runtime.lastError) return;
                     this.applyIndicatorStyle(res);
@@ -75,6 +75,9 @@ content.parts.indicator = {
         el.setAttribute("aria-label", title);
 
         const style = ['dot', 'app', 'character', 'custom'].includes(res.iconStyle) ? res.iconStyle : 'dot';
+        const dotColor = style === 'dot' && typeof res.dotColor === 'string' && /^#[0-9a-f]{6}$/i.test(res.dotColor)
+            ? res.dotColor : '#3498db';
+        el.style.setProperty('--dot-color', dotColor);
         const safeRasterDataUrl = (url) => typeof url === 'string'
             && url.length <= 2 * 1024 * 1024
             && /^data:image\/(?:png|jpeg|webp|gif);base64,[a-z0-9+/=]+$/i.test(url);
@@ -189,7 +192,7 @@ content.parts.indicator = {
         style.textContent = `
             #vvradio-indicator {
                 position: fixed; bottom: 20px; right: 20px; width: 32px; height: 32px;
-                background-color: #3498db; border-radius: 50%; z-index: 2147483647;
+                background-color: var(--dot-color, #3498db); border-radius: 50%; z-index: 2147483647;
                 opacity: 0.4; transition: opacity 0.3s ease, transform 0.2s ease, box-shadow 0.3s ease;
                 cursor: grab; display: flex; align-items: center; justify-content: center;
                 touch-action: none; user-select: none;

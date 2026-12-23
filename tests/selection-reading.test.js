@@ -50,7 +50,7 @@ function createHarness({ voiceError } = {}) {
 
     function addFrame(frameId, { selected = '', child = false, focused = true, input = null } = {}) {
         const element = () => ({
-            style: {}, classList: { add() {}, remove() {} }, listeners: new Map(),
+            style: { setProperty(key, value) { this[key] = value; } }, classList: { add() {}, remove() {} }, listeners: new Map(),
             appendChild() {}, remove() {}, setAttribute() {}, removeAttribute() {},
             addEventListener(type, fn) { this.listeners.set(type, fn); }, removeEventListener() {},
             attachShadow() { return element(); },

@@ -14,7 +14,7 @@ const source = fs.readFileSync(path.join(root, 'options.js'), 'utf8');
 const ELEMENT_IDS = [
     'speaker-select', 'save-btn', 'reset-btn', 'status-msg', 'loader',
     'iconLeftClick-select', 'edit-shortcuts', 'reading-key', 'capture-key',
-    'iconRightClick-select', 'icon-styles', 'iconStyle-preview', 'iconStyle-hint-character',
+    'iconRightClick-select', 'icon-styles', 'dot-palette', 'dot-color', 'dot-presets', 'iconStyle-preview', 'iconStyle-hint-character',
     'customIcon-row', 'customIcon-file', 'customIcon-clear',
     'speed-slider', 'speed-value', 'pitch-slider', 'pitch-value', 'intonation-slider',
     'intonation-value', 'volume-slider', 'volume-value', 'pause-slider', 'pause-value',

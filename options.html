@@ -89,10 +89,7 @@
                                 </label>
                                 <label title="読み上げキャラクター">
                                     <input type="radio" name="iconStyle" value="character" aria-label="読み上げキャラクター">
-                                    <svg viewBox="0 0 32 32" aria-hidden="true">
-                                        <path d="M16 3q1-2 4-2l-1 3c11 2 12 13 5 16l2 4q1 4-4 2l-1 3q-2 3-5-1-3 4-5 1l-1-3q-5 2-4-2l2-4C1 16 3 4 16 3Z"/>
-                                        <path d="M12 12v1m8-1v1m-6 3q2 2 4 0"/>
-                                    </svg>
+                                    <img class="character-tile" src="images/icon-character.png" alt="">
                                 </label>
                                 <label title="画像を指定する">
                                     <input type="radio" name="iconStyle" value="custom" aria-label="画像を指定する">
@@ -102,6 +99,11 @@
                                     </svg>
                                 </label>
                             </fieldset>
+                            <div id="dot-palette" hidden>
+                                <label for="dot-color">円の色</label>
+                                <input type="color" id="dot-color" value="#3498db" title="好きな色を指定">
+                                <div id="dot-presets" role="group" aria-label="色の候補"></div>
+                            </div>
                             <div class="icon-size">
                                 <label for="iconSize-slider">サイズ</label>
                                 <output for="iconSize-slider"><span id="iconSize-value">32</span>px</output>
