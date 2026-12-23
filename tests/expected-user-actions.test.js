@@ -27,7 +27,8 @@ assert.match(connectionBody, /if \(chrome\.runtime\.lastError\) return;/,
 
 const reviewUrl = 'https://chromewebstore.google.com/detail/web-reader-for-voicevox/ilcfondcjhaalpcghnhcejioopcbhhla/reviews';
 const optionsHtml = fs.readFileSync(path.join(__dirname, '..', 'options.html'), 'utf8');
-assert.ok(optionsHtml.includes(reviewUrl), '評価へのリンクは設定の下部に残す');
+const reviewHref = /<a id="store-review" href="([^"]+)"/.exec(optionsHtml)?.[1];
+assert.equal(reviewHref, reviewUrl, '評価へのリンクは公開済みのレビューURLに限定する');
 assert.doesNotMatch(source, /btn-rate|showUpdateNoticeModal/);
 assert.doesNotMatch(source, /(?:星\s*5|5\s*つ星|★\s*5)/,
   '特定の高評価を促す文言を含めない');

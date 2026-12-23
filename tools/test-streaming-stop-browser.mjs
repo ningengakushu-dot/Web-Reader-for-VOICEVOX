@@ -29,12 +29,13 @@ let heldNormal;
 let holdNormalAt;
 let normalInFlight = 0;
 let peakNormalInFlight = 0;
+const probeHtml = '<!doctype html><p id="sample">短い文章です。</p>';
 const server = http.createServer((request, response) => {
     const { pathname } = new URL(request.url, 'http://127.0.0.1');
     request.resume();
     if (pathname === '/probe-page') {
         response.setHeader('Content-Type', 'text/html; charset=utf-8');
-        response.end('<!doctype html><p id="sample">短い文章です。</p>');
+        response.end(probeHtml);
     } else if (Object.hasOwn(engine, pathname)) {
         response.setHeader('Content-Type', 'application/json');
         const body = pathname === '/audio_query' && new URL(request.url, 'http://127.0.0.1').searchParams.get('text') === '長い音声。'
@@ -529,12 +530,17 @@ try {
         await clickIndicator();
         await waitFor(() => started === startCount + 1, 'stream should open before frame race');
         // 別オリジンの子を挿入し、ページ側の合成イベントでは再生状態が変わらないことを確認。
-        await page.evaluate(port => {
+        // 別オリジンのテスト文書はブラウザ内で応答し、ネットワークに出さない。
+        const frameUrl = 'https://frame.test/probe-page';
+        await page.route(frameUrl, route => route.fulfill({
+            contentType: 'text/html; charset=utf-8', body: probeHtml
+        }));
+        await page.evaluate(url => {
             const frame = document.createElement('iframe');
             frame.id = 'race-frame';
-            frame.src = 'http://localhost:' + port + '/probe-page';
+            frame.src = url;
             document.body.append(frame);
-        }, port);
+        }, frameUrl);
         await page.frameLocator('#race-frame').locator('#sample').evaluate(element => {
             window.focus();
             element.dispatchEvent(new KeyboardEvent('keydown', { altKey: true, shiftKey: true, code: 'KeyU', bubbles: true }));
