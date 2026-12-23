@@ -73,8 +73,14 @@ function sanitizeSpeechText(text) {
         // 空白は間になり、1文字ずつ読む塊では聞こえ方も自然。24字以下の語（通常の英単語・
         // 型番）は触らない
         // 17桁以上の数字列は4桁ずつに（数として読むと途中で欠落し意味も無い）
-        .replace(/(?<![\d,.])\d{17,}(?![\d,.])/g, (run) => run.replace(/\d{4}(?=\d)/g, "$& "))
-        .replace(/(?=[0-9]*[A-Za-z])[A-Za-z0-9]{25,}/g, (run) => run.replace(/.{12}(?=.)/g, "$& "))
+        // 数字列の後ろに小数点・桁区切りがあるとき、正規表現が長い桁を繰り返し
+        // 巻き戻さないよう、塊の両端をマッチ後に確認する。
+        .replace(/\d{17,}/g, (run, offset, source) => {
+            const before = source.charAt(offset - 1);
+            const after = source.charAt(offset + run.length);
+            return /[,.]/.test(before) || /[,.]/.test(after) ? run : run.replace(/\d{4}(?=\d)/g, "$& ");
+        })
+        .replace(/[A-Za-z0-9]{25,}/g, (run) => /[A-Za-z]/.test(run) ? run.replace(/.{12}(?=.)/g, "$& ") : run)
         // 単位・会社表記の合成文字（VOICEVOX は無音）
         .replace(/[㎡㎠㎢㎝㎜㎞㎏㎎㎖㍑㈱㈲№℡]/g, (ch) => SPEECH_COMPAT_CHARS[ch] || ch)
         // 無音になると意味が変わる記号（実測 VOICEVOX 0.25: いずれも0モーラ＝読まれない）。

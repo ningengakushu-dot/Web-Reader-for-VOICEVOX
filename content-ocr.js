@@ -14,6 +14,7 @@ content.parts.ocr = {
     startOcrSelection() {
         // 進行中のDOM抽出があれば、その結果から読み上げを開始しない。
         this.regionReadGeneration++;
+        if (this.indicator) this.indicator.style.visibility = "";
         this.removeOcrOverlay();
         this.removeOcrToast();
         // 旧インスタンスが残したオーバーレイがあれば除去する（再注入時の保険）
@@ -81,7 +82,7 @@ content.parts.ocr = {
         };
 
         const onMouseDown = (e) => {
-            if (e.button !== 0) return;
+            if (!e.isTrusted || e.button !== 0) return;
             e.preventDefault();
             state.dragging = true;
             state.startX = e.clientX;
@@ -91,7 +92,7 @@ content.parts.ocr = {
         };
 
         const onMouseMove = (e) => {
-            if (!state.dragging) return;
+            if (!e.isTrusted || !state.dragging) return;
             const rect = currentRect(e);
             box.style.left = `${rect.x}px`;
             box.style.top = `${rect.y}px`;
@@ -101,7 +102,7 @@ content.parts.ocr = {
         };
 
         const onMouseUp = (e) => {
-            if (!state.dragging) return;
+            if (!e.isTrusted || !state.dragging) return;
             const rect = currentRect(e);
             this.removeOcrOverlay();
             // 微小ドラッグ（クリック）はキャンセル扱い
@@ -162,6 +163,16 @@ content.parts.ocr = {
     // （実測: 実サイト8件で読み取れた率 61.0%→84.7%、11.5秒→52ミリ秒）。
     async startRegionReading(rect) {
         const generation = ++this.regionReadGeneration;
+        let permission;
+        try {
+            permission = await chrome.runtime.sendMessage({ type: "BEGIN_REGION" });
+        } catch { /* 更新中のページからは処理を開始しない */ }
+        if (!this.active || generation !== this.regionReadGeneration) return;
+        if (!permission?.success) {
+            this.setUpdateNoticeHidden(false);
+            return;
+        }
+        const regionId = permission.regionId;
         const dom = globalThis.VVRadioDomText;
         if (dom) {
             let result = null;
@@ -193,17 +204,27 @@ content.parts.ocr = {
             if (result && result.ok && result.text) {
                 // 段落の切れ目はDOM構造から正確に分かっているので、改行のまま渡して
                 // 合成側で「間」にしてもらう（OCR経路と同じ扱い）。
-                this.setUpdateNoticeHidden(false);
-                this.speakText(result.text);
+                if (result.mixed) {
+                    const { images, parts } = result.mixed;
+                    this.requestRegionOcr(rect, {
+                        fallback: this.cleanMessage(result.text),
+                        images,
+                        parts: parts.map(part => this.cleanMessage(part))
+                    }, regionId);
+                } else {
+                    this.setUpdateNoticeHidden(false);
+                    this.speakText(result.text, regionId);
+                }
                 return;
             }
         }
-        this.requestRegionOcr(rect);
+        this.requestRegionOcr(rect, null, regionId);
     },
 
     // 選択範囲（ビューポートCSS座標）を background に渡してキャプチャ→OCR→読み上げを依頼する。
     // オーバーレイ除去の再描画がキャプチャに反映されるよう、2フレーム＋少し待ってから送る。
-    requestRegionOcr(rect) {
+    requestRegionOcr(rect, mixed, regionId) {
+        const generation = this.regionReadGeneration;
         if (!this.active) return;
         // キャプチャに自前UI（インジケーター・準備中トースト）が写り込むと、その文言まで
         // OCRされて読み上げに混入する（画面全体の選択で確実に起きる）。撮影前にインジケーターを
@@ -211,7 +232,7 @@ content.parts.ocr = {
         if (this.indicator) this.indicator.style.visibility = "hidden";
         requestAnimationFrame(() => requestAnimationFrame(() => {
             setTimeout(() => {
-                if (!this.active) {
+                if (!this.active || generation !== this.regionReadGeneration) {
                     if (this.indicator) this.indicator.style.visibility = "";
                     this.setUpdateNoticeHidden(false);
                     return;
@@ -228,17 +249,21 @@ content.parts.ocr = {
                 try {
                     if (!chrome.runtime?.id) throw new Error("Extension context invalidated");
                     chrome.runtime.sendMessage({
-                        type: "CAPTURE_OCR_REGION",
+                        type: "CAPTURE_OCR_REGION", regionId,
                         rect,
+                        ...(mixed && { mixed }),
                         viewportWidth: window.innerWidth
                     }, (response) => {
                         if (!this.active) return;
+                        if (generation !== this.regionReadGeneration) return;
                         // 応答は background が captureVisibleTab を終えた後に届く＝撮影済み。
                         // ここで初めてインジケーターを戻し、進捗トーストを出す（写り込み防止）。
                         if (this.indicator) this.indicator.style.visibility = "";
                         if (chrome.runtime.lastError || !response || !response.success) {
                             const reason = chrome.runtime.lastError?.message || response?.error || "応答なし";
                             this.handleOcrStatus({ status: "error", message: `キャプチャに失敗しました: ${reason}` });
+                        } else if (response.cancelled) {
+                            this.handleOcrStatus({ status: "done" });
                         } else {
                             this.showOcrToast("文字認識中...");
                             this.armOcrStallWatchdog();
@@ -261,6 +286,7 @@ content.parts.ocr = {
         if (this.ocrStallWatchdog) clearTimeout(this.ocrStallWatchdog);
         this.ocrStallWatchdog = setTimeout(() => {
             this.ocrStallWatchdog = null;
+            this.sendPlaybackPageEvent("CANCEL_REGION");
             this.handleOcrStatus({
                 status: "error",
                 message: "文字認識が中断されました。もう一度お試しください。"

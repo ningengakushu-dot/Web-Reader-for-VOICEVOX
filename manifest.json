@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Web Reader for VOICEVOX",
-  "version": "1.4.4",
+  "version": "1.4.7",
   "minimum_chrome_version": "119",
   "description": "閲覧中のWEBページの選択テキストや、画像・PDF上の文字（OCR）を読み上げてくれるアプリです。(This extension is designed to read Japanese text aloud.)",
   "icons": {
@@ -37,7 +37,7 @@
     "default_title": "画面をキャプチャしてOCR読み上げ（画像・PDF向け）"
   },
   "content_security_policy": {
-    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'; connect-src 'self' data: blob: http://127.0.0.1:50021"
   },
   "host_permissions": [
     "http://127.0.0.1:50021/*",

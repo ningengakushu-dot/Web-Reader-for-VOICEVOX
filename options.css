@@ -463,3 +463,13 @@ footer code {
     border-radius: 4px;
     user-select: all;
 }
+
+#reader-privacy { font-size: 0.92rem; line-height: 1.65; }
+#reader-privacy p { margin: 0 0 0.75rem; }
+#reader-privacy [hidden] { display: none; }
+#reader-accept {
+    border: 0; border-radius: 8px; padding: 0.75rem 1rem;
+    background: #5744b9; color: white; cursor: pointer; font-weight: 600;
+}
+#reader-privacy button { margin: 0.25rem 0.5rem 0.5rem 0; }
+#reader-privacy #reader-status:empty { margin: 0; }

@@ -217,6 +217,25 @@ async function run() {
     assert.equal(stereoSources[0].buffer.data[0][0], -250 / 32768);
     assert.equal(stereoSources[0].buffer.data[1][0], -249 / 32768);
 
+    // Compare every sample after odd-offset buffers and frame splits.
+    for (const channels of [1, 2]) {
+        const input = wav(1025, channels);
+        const padded = new Uint8Array(input.length + 1);
+        padded.set(input, 1);
+        const unaligned = environment({ responseBytes: padded.subarray(1),
+            chunkSizes: [45, 1, 5, 1025],
+            queryOptions: { outputStereo: channels === 2 } });
+        await unaligned.api.createPlayer(unaligned.query, 5, () => {}).run();
+        const output = unaligned.contexts[0].sources[0].buffer.data;
+        for (let channel = 0; channel < channels; channel++) {
+            assert.equal(output[channel].length, 1025);
+            for (let frame = 0; frame < 1025; frame++) {
+                const expected = (((frame * channels + channel) % 500) - 250) / 32768;
+                assert.equal(output[channel][frame], expected);
+            }
+        }
+    }
+
     const halted = environment({ responseBytes: wav(72000) });
     const stoppedPlayer = halted.api.createPlayer(halted.query, 5, () => {});
     const pending = stoppedPlayer.run();

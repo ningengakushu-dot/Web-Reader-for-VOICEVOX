@@ -15,6 +15,7 @@
     // ストリーミング再生する。超過・通信失敗は、出力前に通常合成へ戻す。
     const BUFFER_SECONDS_LIMIT = 5;
     const MAX_AUDIO_BYTES = 128 * 1024 * 1024;
+    const NATIVE_LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
     const cache = new Map();
     // 停止直後に次の再生が来ても、前のAudioContext.close()完了を先に待つ。
     let pendingContextClose = Promise.resolve();
@@ -94,7 +95,7 @@
         let supported = false;
         let fingerprint = null;
         try {
-            const get = (path) => fetch(VOICEVOX_BASE_URL + path, { signal: controller.signal })
+            const get = (path) => fetch(VOICEVOX_BASE_URL + path, { redirect: "error", credentials: "omit", cache: "no-store", signal: controller.signal })
                 .then(async (res) => {
                     if (!res.ok) throw new Error("ENGINE capability status " + res.status);
                     return readJsonResponseWithLimit(res, 1024 * 1024, CAPABILITY_TIMEOUT_MS);
@@ -405,16 +406,34 @@
                     Math.max(1, (firstScheduledAt - context.currentTime) * 1000));
             }
 
-            function acceptPcm(bytes) {
-                const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-                let position = 0;
-                function frame(frameView, at) {
-                    for (let channel = 0; channel < meta.channels; channel++) {
-                        channelData[channel][frameIndex] =
-                            frameView.getInt16(at + channel * 2, true) / 32768;
+            function writePcmFrames(bytes, position, frames) {
+                const { channels, block } = meta;
+                const offset = bytes.byteOffset + position;
+                const endFrame = frameIndex + frames;
+                // A typed view avoids decoding byte order per sample. Fetch may
+                // split the WAV at an odd byte, so retain an unaligned path.
+                if (NATIVE_LITTLE_ENDIAN && offset % 2 === 0) {
+                    const samples = new Int16Array(bytes.buffer, offset, frames * channels);
+                    for (let channel = 0; channel < channels; channel++) {
+                        const target = channelData[channel];
+                        for (let frame = frameIndex, sample = channel; frame < endFrame; frame++, sample += channels) {
+                            target[frame] = samples[sample] / 32768;
+                        }
                     }
-                    frameIndex++;
+                } else {
+                    const view = new DataView(bytes.buffer, offset, frames * block);
+                    for (let channel = 0; channel < channels; channel++) {
+                        const target = channelData[channel];
+                        for (let frame = frameIndex, at = channel * 2; frame < endFrame; frame++, at += block) {
+                            target[frame] = view.getInt16(at, true) / 32768;
+                        }
+                    }
                 }
+                frameIndex = endFrame;
+            }
+
+            function acceptPcm(bytes) {
+                let position = 0;
                 if (pcmLeftCount) {
                     const needed = meta.block - pcmLeftCount;
                     const take = Math.min(needed, bytes.length);
@@ -422,13 +441,14 @@
                     pcmLeftCount += take;
                     position = take;
                     if (pcmLeftCount === meta.block) {
-                        frame(new DataView(pcmLeft.buffer), 0);
+                        writePcmFrames(pcmLeft, 0, 1);
                         pcmLeftCount = 0;
                     }
                 }
-                while (position + meta.block <= bytes.length) {
-                    frame(view, position);
-                    position += meta.block;
+                const frames = Math.floor((bytes.length - position) / meta.block);
+                if (frames > 0) {
+                    writePcmFrames(bytes, position, frames);
+                    position += frames * meta.block;
                 }
                 if (position < bytes.length) {
                     pcmLeft.set(bytes.subarray(position), 0);
@@ -441,6 +461,7 @@
                 const response = await timed(fetch(VOICEVOX_BASE_URL +
                     "/streaming_synthesis?speaker=" + encodeURIComponent(speaker)
                     + `&segment_length=${BUFFER_SECONDS_LIMIT}&start_offset=0`, {
+                    redirect: "error", credentials: "omit", cache: "no-store",
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify(query),

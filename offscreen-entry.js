@@ -96,12 +96,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                 .catch(error => sendResponse({ success: false, error: safeErrorMessage(error) }));
             return true; // AudioContextとreaderの終了が完了するまで成功を返さない
         case 'PREWARM_OCR':
-            // 範囲選択中の先読み。横書きは実測で圧倒的に多いので jpn だけ用意する
-            // （縦書きが必要になった場合はそのとき生成される）。
-            getOcrWorker("jpn").catch(() => {});
-            // 範囲選択をやめた場合にワーカーが残り続けないよう、解放予約も入れておく
-            // （実際にOCRが始まれば recognizeRegion 側で取り消される）。
-            scheduleOcrWorkerIdleRelease();
+            prewarmOcrWorker().catch(() => {});
             sendResponse({ success: true });
             break;
         case 'OCR_RECOGNIZE':

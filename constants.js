@@ -37,7 +37,12 @@ async function fetchWithTimeout(url, options, timeoutMs) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-        return await fetch(url, { ...options, signal: controller.signal });
+        const response = await fetch(url, {
+            ...options, redirect: "error", credentials: "omit", cache: "no-store", signal: controller.signal
+        });
+        // 失敗時に使うのはステータスだけ。不要な本文の受信・バッファリングを止める。
+        if (!response.ok) cancelResponseBody(response.body);
+        return response;
     } catch (err) {
         if (err.name === "AbortError") {
             throw new Error(`VOICEVOXエンジンが応答しません（${Math.round(timeoutMs / 1000)}秒）`);
@@ -53,19 +58,26 @@ async function fetchWithTimeout(url, options, timeoutMs) {
 const VOICEVOX_JSON_RESPONSE_MAX_BYTES = 16 * 1024 * 1024;
 const VOICEVOX_AUDIO_RESPONSE_MAX_BYTES = 128 * 1024 * 1024;
 
-async function readResponseBytesWithLimit(response, maxBytes, timeoutMs = VOICEVOX_FETCH_TIMEOUT_MS) {
+function cancelResponseBody(body) {
+    // Cleanup must not extend the read deadline or keep the synthesis queue blocked.
+    try {
+        Promise.resolve(body?.cancel?.()).catch(() => {});
+    } catch {
+        // Preserve the original read error even if cancellation fails synchronously.
+    }
+}
+
+async function readResponseChunksWithLimit(response, maxBytes, timeoutMs, checkPrefix) {
     const declared = Number(response.headers?.get?.("content-length"));
     if (Number.isFinite(declared) && declared > maxBytes) {
+        cancelResponseBody(response.body);
         throw new Error("VOICEVOXエンジンの応答が大きすぎます");
     }
 
     const timeoutError = () => new Error(
         `VOICEVOXエンジンの応答受信が完了しません（${Math.round(timeoutMs / 1000)}秒）`);
-    const withDeadline = (promise, remainingMs, onTimeout) => new Promise((resolve, reject) => {
-        const timer = setTimeout(() => {
-            try { onTimeout?.(); } catch (error) { /* タイムアウトを優先 */ }
-            reject(timeoutError());
-        }, Math.max(1, remainingMs));
+    const withDeadline = (promise, remainingMs) => new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(timeoutError()), Math.max(1, remainingMs));
         Promise.resolve(promise).then(
             (value) => { clearTimeout(timer); resolve(value); },
             (error) => { clearTimeout(timer); reject(error); }
@@ -74,13 +86,17 @@ async function readResponseBytesWithLimit(response, maxBytes, timeoutMs = VOICEV
     const deadline = Date.now() + timeoutMs;
 
     if (!response.body?.getReader) {
-        const bytes = new Uint8Array(await withDeadline(
-            response.arrayBuffer(), timeoutMs, () => {
-                const cancellation = response.body?.cancel?.();
-                cancellation?.catch?.(() => {});
-            }));
+        let buffer;
+        try {
+            buffer = await withDeadline(response.arrayBuffer(), timeoutMs);
+        } catch (error) {
+            cancelResponseBody(response.body);
+            throw error;
+        }
+        const bytes = new Uint8Array(buffer);
         if (bytes.byteLength > maxBytes) throw new Error("VOICEVOXエンジンの応答が大きすぎます");
-        return bytes;
+        checkPrefix?.(bytes);
+        return { chunks: [bytes], total: bytes.byteLength };
     }
 
     const reader = response.body.getReader();
@@ -89,23 +105,28 @@ async function readResponseBytesWithLimit(response, maxBytes, timeoutMs = VOICEV
     try {
         while (true) {
             const remaining = deadline - Date.now();
-            if (remaining <= 0) {
-                try { await reader.cancel(); } catch (error) { /* タイムアウトを優先 */ }
-                throw timeoutError();
-            }
-            const { done, value } = await withDeadline(
-                reader.read(), remaining, () => { void reader.cancel().catch(() => {}); });
+            if (remaining <= 0) throw timeoutError();
+            const { done, value } = await withDeadline(reader.read(), remaining);
             if (done) break;
             total += value.byteLength;
             if (total > maxBytes) {
-                try { await reader.cancel(); } catch (error) { /* サイズ超過を優先 */ }
                 throw new Error("VOICEVOXエンジンの応答が大きすぎます");
             }
+            if (checkPrefix?.(value)) checkPrefix = null;
             chunks.push(value);
         }
+    } catch (error) {
+        cancelResponseBody(reader);
+        throw error;
     } finally {
         reader.releaseLock?.();
     }
+    return { chunks, total };
+}
+
+async function readResponseBytesWithLimit(response, maxBytes, timeoutMs = VOICEVOX_FETCH_TIMEOUT_MS) {
+    const { chunks, total } = await readResponseChunksWithLimit(response, maxBytes, timeoutMs);
+    if (chunks.length === 1) return chunks[0];
     const bytes = new Uint8Array(total);
     let offset = 0;
     for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
@@ -126,12 +147,22 @@ async function readBlobResponseWithLimit(
     maxBytes = VOICEVOX_AUDIO_RESPONSE_MAX_BYTES,
     timeoutMs = VOICEVOX_SYNTHESIS_TIMEOUT_MS
 ) {
-    const bytes = await readResponseBytesWithLimit(response, maxBytes, timeoutMs);
-    const ascii = (start, end) => String.fromCharCode(...bytes.subarray(start, end));
-    if (bytes.byteLength < 12 || ascii(0, 4) !== "RIFF" || ascii(8, 12) !== "WAVE") {
-        throw new Error("VOICEVOXエンジンから不正な音声データが返されました");
-    }
-    return new Blob([bytes], { type: "audio/wav" });
+    // Check the signature as bytes arrive, even when split across several chunks.
+    // The four bytes between RIFF and WAVE are the file size and can vary.
+    const signature = "RIFF    WAVE";
+    const invalidAudio = () => new Error("VOICEVOXエンジンから不正な音声データが返されました");
+    let offset = 0;
+    const checkPrefix = (chunk) => {
+        for (let i = 0; i < chunk.byteLength && offset < signature.length; i++, offset++) {
+            if ((offset < 4 || offset >= 8) && chunk[i] !== signature.charCodeAt(offset)) {
+                throw invalidAudio();
+            }
+        }
+        return offset === signature.length;
+    };
+    const { chunks, total } = await readResponseChunksWithLimit(response, maxBytes, timeoutMs, checkPrefix);
+    if (total < signature.length) throw invalidAudio();
+    return new Blob(chunks, { type: "audio/wav" });
 }
 
 // 設定のデフォルト値

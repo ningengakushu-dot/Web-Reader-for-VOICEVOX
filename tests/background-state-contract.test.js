@@ -5,20 +5,24 @@ const vm = require('node:vm');
 
 const root = path.join(__dirname, '..');
 
-function createHarness(initialSession = {}, { rejectEnqueue = false, beforeOffscreenReply } = {}) {
+function createHarness(initialSession = {}, { rejectEnqueue = false, beforeOffscreenReply, consent = 1 } = {}) {
     let onMessage;
     const sessionData = { ...initialSession };
     const tabMessages = [];
     const offscreenMessages = [];
     const local = {
         get(keys, callback) {
+        if (keys === 'readerConsentVersion') return Promise.resolve({ readerConsentVersion: consent });
             const value = Array.isArray(keys)
                 ? Object.fromEntries(keys.map((key) => [key, undefined]))
                 : { ...keys };
             if (callback) { callback(value); return; }
             return Promise.resolve(value);
         },
-        set(_value, callback) { callback?.(); return Promise.resolve(); },
+        set(value, callback) {
+            if (value.readerConsentVersion != null) consent = value.readerConsentVersion;
+            callback?.(); return Promise.resolve();
+        },
         remove(_key, callback) { callback?.(); return Promise.resolve(); }
     };
     const session = {
@@ -58,7 +62,7 @@ function createHarness(initialSession = {}, { rejectEnqueue = false, beforeOffsc
             captureVisibleTab: () => Promise.resolve('data:image/png;base64,AA=='),
             onRemoved: { addListener() {} }, onUpdated: { addListener() {} }
         },
-        offscreen: { createDocument: () => Promise.resolve() }
+        offscreen: { createDocument: async () => {}, closeDocument: async () => offscreenMessages.push({ type: 'CLOSED' }) }
     };
     const context = vm.createContext({
         console, chrome, crypto: require('node:crypto'), setTimeout, clearTimeout, Promise, Date, Math,
@@ -185,5 +189,30 @@ function createHarness(initialSession = {}, { rejectEnqueue = false, beforeOffsc
         assert.equal(h.sessionData.vv_playback_tab_id, undefined, 'natural completion releases the tab owner');
     }
 
+    {
+        const h = createHarness({}, { consent: 0 });
+        const tab = { id: 'ext-id', tab: { id: 19 }, frameId: 0, documentId: 'd1' };
+        const options = { id: 'ext-id', url: 'chrome-extension://ext-id/options.html' };
+        const speak = () => h.send({ type: 'GENERATE_VOICE', text: '同意の確認' }, tab);
+        const choose = allowed => h.send({ type: 'SET_READER_CONSENT', allowed }, options);
+        assert.equal((await speak()).success, false);
+        assert.equal((await h.send({ type: 'BEGIN_REGION' }, tab)).success, false);
+        assert.equal(h.offscreenMessages.length, 0);
+        assert.equal((await choose(true)).success, true);
+        assert.equal((await speak()).success, true);
+        const pending = await h.send({ type: 'BEGIN_REGION' }, tab);
+        assert.equal(pending.success, true);
+        h.sessionData.vv_ocr_capture = { captureId: 'unread' };
+        assert.equal((await choose(false)).success, true);
+        assert.equal(h.offscreenMessages.at(-1).type, 'CLOSED');
+        assert.equal(h.sessionData.vv_playback_tab_id, undefined);
+        assert.equal(h.sessionData.vv_ocr_capture, undefined);
+        assert.equal(h.sessionData.pendingRegionOcr, undefined);
+        assert.equal((await speak()).success, false);
+        await choose(true);
+        const stale = await h.send({ type: 'GENERATE_VOICE', regionId: pending.regionId, text: '旧範囲' }, tab);
+        assert.equal(stale.cancelled, true);
+        assert.equal(h.offscreenMessages.filter(m => m.type === 'ENQUEUE_TEXTS').length, 1);
+    }
     console.log('background state contract: PASSED');
 })().catch((error) => { console.error(error); process.exit(1); });

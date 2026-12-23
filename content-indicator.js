@@ -21,6 +21,13 @@ content.parts.indicator = {
             // detached になった indicator を触らないよう早期に抜ける。
             if (!this.active || !this.indicator) return;
             if (namespace !== 'local') return;
+            if (changes.readerConsentVersion && changes.readerConsentVersion.newValue !== 1) {
+                this.regionReadGeneration++;
+                this.removeOcrOverlay();
+                this.removeOcrToast();
+                this.indicator.style.visibility = "";
+                this.setUpdateNoticeHidden(false);
+            }
 
             // サイズのリアルタイム反映
             if (changes.iconSize) {
@@ -156,19 +163,22 @@ content.parts.indicator = {
         // 従来のオプション画面を開く動作は、設定 iconRightClickAction を
         // "options" にすることで維持できる。
         this.indicator.addEventListener("contextmenu", (e) => {
+            if (!e.isTrusted) return;
             e.preventDefault();
             try {
                 if (!this.active || !chrome.runtime?.id) return;
-                chrome.storage.local.get({ iconRightClickAction: "capture" }, (res) => {
+                chrome.storage.local.get({ iconRightClickAction: "capture", readerConsentVersion: 0 }, (res) => {
                     if (!this.active || chrome.runtime.lastError) return;
-                    if (res.iconRightClickAction === "options") {
+                    if (res.iconRightClickAction === "options" || res.readerConsentVersion !== 1) {
                         chrome.runtime.sendMessage({ type: "OPEN_OPTIONS" }, () => {
                             void chrome.runtime.lastError;
                         });
                     } else {
                         // ページ内の範囲選択オーバーレイを直接開始する
                         // （インジケーターはトップフレームにのみ存在する）
-                        this.startOcrSelection();
+                        chrome.runtime.sendMessage({ type: "CANCEL_REGION" }, () => {
+                            if (this.active && !chrome.runtime.lastError) this.startOcrSelection();
+                        });
                     }
                 });
             } catch (error) {

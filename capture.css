@@ -41,15 +41,6 @@ h1 {
     margin: 6px 0 0;
 }
 
-.source-info {
-    font-size: 12px;
-    color: var(--text-muted);
-    margin: 4px 0 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
 .banner {
     background: #fff4f6;
     border: 1px solid var(--error);

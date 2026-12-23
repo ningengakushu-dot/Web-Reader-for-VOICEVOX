@@ -1,3 +1,63 @@
+const CONSENT_VERSION = 1;
+let privacyRevision = 0;
+
+async function hasReaderConsent() {
+    const revision = privacyRevision;
+    try {
+        const data = await chrome.storage.local.get("readerConsentVersion");
+        return revision === privacyRevision && data.readerConsentVersion === CONSENT_VERSION;
+    } catch {
+        return false;
+    }
+}
+
+async function ensureReaderConsent() {
+    if (await hasReaderConsent()) return true;
+    await chrome.runtime.openOptionsPage();
+    return false;
+}
+
+// 画像の照合から削除までに別の画像が割り込まないよう、読み書きは SW に集約する。
+let captureQueue = Promise.resolve();
+function withCapture(operation) {
+    const next = captureQueue.then(operation);
+    captureQueue = next.catch(() => {});
+    return next;
+}
+
+function takeCapture(captureId) {
+    return withCapture(async () => {
+        const data = (await chrome.storage.session.get(CAPTURE_STORAGE_KEY))[CAPTURE_STORAGE_KEY];
+        if (!data || data.captureId !== captureId) return null;
+        await chrome.storage.session.remove(CAPTURE_STORAGE_KEY);
+        const age = Date.now() - data.createdAt;
+        return age >= 0 && age <= 300000 ? data.dataUrl : null;
+    });
+}
+
+async function setReaderConsent(allowed) {
+    await chrome.storage.local.set({ readerConsentVersion: allowed ? CONSENT_VERSION : 0 });
+    privacyRevision++;
+    if (allowed) return;
+    for (const start of pendingVoiceStarts.values()) {
+        start.cancelled = true;
+        notifyVoiceRequest(start, "PLAYBACK_STOPPED");
+    }
+    await Promise.all([
+        invalidatePendingOcr(),
+        withCapture(() => chrome.storage.session.remove(CAPTURE_STORAGE_KEY)),
+        enqueueVoiceOperation(async () => {
+            const owner = await getPlaybackOwner();
+            if ((await chrome.runtime.getContexts({ contextTypes: ["OFFSCREEN_DOCUMENT"] })).length) {
+                await chrome.offscreen.closeDocument();
+            }
+            await setPlaybackOwner(null);
+            pendingVoiceStarts.clear();
+            notifyVoiceRequest(owner, "PLAYBACK_STOPPED");
+        })
+    ]);
+}
+
 // 画面OCR読み上げのコンテキストメニューID
 const OCR_MENU_ID = "capture-ocr-read";
 
@@ -116,7 +176,8 @@ chrome.runtime.onInstalled.addListener((details) => {
 });
 
 // コンテキストメニューがクリックされた時の処理
-chrome.contextMenus.onClicked.addListener((info, tab) => {
+chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+    if (!await ensureReaderConsent()) return;
     if (info.menuItemId === "read-selected-text" && info.selectionText && tab?.id) {
         const options = { frameId: Number.isInteger(info.frameId) ? info.frameId : 0 };
         sendMessageWithInjection(
@@ -154,6 +215,7 @@ function captureTargetChangedError() {
 // 画像をOCR／表示画面へ渡すまで変更イベントも監視し、一度でも変われば破棄する。
 function createCaptureTargetGuard(tab, documentId) {
     const { id, windowId, url } = tab;
+    const revision = privacyRevision;
     let changed = false;
     const onActivated = info => {
         if (info.windowId === windowId && info.tabId !== id) changed = true;
@@ -169,7 +231,8 @@ function createCaptureTargetGuard(tab, documentId) {
     for (const [event, listener] of listeners) event.addListener(listener);
 
     async function check() {
-        if (changed || !Number.isInteger(id) || !Number.isInteger(windowId) || !url) {
+        if (changed || revision !== privacyRevision || !Number.isInteger(id)
+            || !Number.isInteger(windowId) || !/^(https?|file):/i.test(url || "")) {
             throw captureTargetChangedError();
         }
         try {
@@ -193,7 +256,7 @@ function createCaptureTargetGuard(tab, documentId) {
             changed = true;
             throw captureTargetChangedError();
         }
-        if (changed) throw captureTargetChangedError();
+        if (changed || revision !== privacyRevision) throw captureTargetChangedError();
     }
 
     return {
@@ -225,13 +288,14 @@ function reportCaptureFailure(tab, error) {
 // OCR読み上げを開始する。
 // 通常のWebページ: 閲覧中のページの上にオーバーレイを出してその場で範囲選択させる
 // （ページの表示・サイズを一切変えないため。選択後は CAPTURE_OCR_REGION が届く）。
-// content script を注入できないページ（PDFビューア・chrome:// 等）:
+// content script を注入できない通常ページ（PDFビューア等）:
 // 従来どおり capture.html タブでの範囲選択にフォールバックする。
 async function startCaptureOcr(tab) {
-    if (!tab || tab.id == null) return;
+    if (!tab || tab.id == null || !await ensureReaderConsent()) return;
     const guard = createCaptureTargetGuard(tab);
     try {
         await guard.check();
+        void invalidatePendingOcr(tab.id);
         try {
             // 注入不可ページだけをタブ方式へ切り替える。後続の通信失敗では
             // フォールバックしない（オーバーレイと別タブの二重表示を防ぐ）。
@@ -261,7 +325,9 @@ async function startCaptureOcr(tab) {
 // 固定キーへの上書き保存なので並行実行しても last-write-wins となり、
 // 追い越された側のタブは captureId の不一致で明示的なエラーを表示できる。
 async function startCaptureOcrInTab(tab, existingGuard) {
+    if (!await hasReaderConsent()) return;
     const guard = existingGuard || createCaptureTargetGuard(tab);
+    const revision = privacyRevision;
     let captureStored = false;
     let captureId;
     try {
@@ -275,29 +341,24 @@ async function startCaptureOcrInTab(tab, existingGuard) {
         await guard.check();
         captureId = typeof crypto?.randomUUID === "function"
             ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-        await chrome.storage.session.set({
-            [CAPTURE_STORAGE_KEY]: {
-                captureId,
-                dataUrl,
-                sourceTitle: String(tab.title ?? "").slice(0, 1000),
-                sourceUrl: String(tab.url ?? "").slice(0, 4000),
-                createdAt: Date.now()
-            }
+        await withCapture(async () => {
+            if (revision !== privacyRevision || !await hasReaderConsent()) throw captureTargetChangedError();
+            await chrome.storage.session.set({
+                [CAPTURE_STORAGE_KEY]: { captureId, dataUrl, createdAt: Date.now() }
+            });
         });
         captureStored = true;
 
         await guard.check();
         await chrome.tabs.create({
+            windowId: tab.windowId,
             url: chrome.runtime.getURL(`capture.html?cid=${captureId}`),
             index: tab.index + 1
         });
     } catch (err) {
         if (captureStored) {
             try {
-                const stored = await chrome.storage.session.get(CAPTURE_STORAGE_KEY);
-                if (stored[CAPTURE_STORAGE_KEY]?.captureId === captureId) {
-                    await chrome.storage.session.remove(CAPTURE_STORAGE_KEY);
-                }
+                await takeCapture(captureId);
             } catch (error) { /* best effort */ }
         }
         reportCaptureFailure(tab, err);
@@ -306,26 +367,107 @@ async function startCaptureOcrInTab(tab, existingGuard) {
     }
 }
 
-// タブごとの「最新の範囲OCR要求」。OCRは数十秒かかることがあり、その間に利用者が
-// 別の範囲を選び直したり、テキスト選択の読み上げを始めたり、停止したりできる。
-// 古い要求の結果が後から届いて新しい読み上げを中断・上書きしないよう、要求に通し番号を
-// 付けて offscreen に往復させ、完了時に最新の番号と一致するものだけを読み上げる。
-//   値が番号: その番号の要求だけ有効 / null: 停止・別読み上げで無効化済み（結果は捨てる）
-// SW休止で失われた場合は照合できないので、その要求の結果は従来どおり受け付ける。
-let ocrRequestSeq = 0;
-const latestOcrRequestByTab = new Map();
-function invalidatePendingOcr(tabId) {
-    if (Number.isInteger(tabId) && latestOcrRequestByTab.has(tabId)) {
-        latestOcrRequestByTab.set(tabId, null);
+// 再生先は全タブで一つ。SW 休止後も照合できるよう処理中の識別子だけを保持する。
+const REGION_KEY = "pendingRegionOcr";
+let ocrRequestSeq = Date.now() * 1000;
+let activeRegion;
+let regionQueue = Promise.resolve();
+// storage.session の応答を待つ間も停止と選び直しを取りこぼさない。
+const completingRegions = new Set();
+function cancelCompletions(tabId, documentId) {
+    for (const token of completingRegions) {
+        if ((tabId == null || token.tabId === tabId)
+            && (!documentId || !token.documentId || token.documentId === documentId)) token.cancelled = true;
     }
 }
 
-// ページ内オーバーレイで選択された範囲をキャプチャし、offscreen にOCRを依頼する。
-// OCRの完了は offscreen からの OCR_COMPLETE メッセージで受け取り（イベント駆動）、
-// メッセージ応答チャネルを長時間保持しない（Service Worker の休止対策）。
+function withRegion(operation) {
+    const next = regionQueue.then(async () => {
+        if (activeRegion === undefined) {
+            activeRegion = (await chrome.storage.session.get(REGION_KEY))[REGION_KEY] ?? null;
+        }
+        return operation(activeRegion);
+    });
+    regionQueue = next.catch(() => {});
+    return next;
+}
+
+function finishRegion(region) {
+    notifyTab(region.tabId, { type: "OCR_STATUS", status: "done" });
+}
+
+function beginRegion(tabId, documentId) {
+    cancelCompletions();
+    cancelPreparingRegions();
+    return withRegion(async previous => {
+        if (!await ensureReaderConsent()) throw new Error("設定画面で読み上げの利用に同意してください。");
+        if (previous && previous.tabId !== tabId) finishRegion(previous);
+        const region = { tabId, documentId, requestId: ++ocrRequestSeq };
+        activeRegion = null;
+        await chrome.storage.session.set({ [REGION_KEY]: region });
+        activeRegion = region;
+        return region;
+    });
+}
+
+function invalidatePendingOcr(tabId, documentId) {
+    cancelCompletions(tabId, documentId);
+    return withRegion(async region => {
+        if (!region || (tabId != null && region.tabId !== tabId)
+            || (documentId && region.documentId !== documentId)) return;
+        activeRegion = null;
+        finishRegion(region);
+        await chrome.storage.session.remove(REGION_KEY);
+    });
+}
+
+function getLatestOcrRequest(tabId) {
+    return withRegion(region => region?.tabId === tabId ? region.requestId : null);
+}
+
+// 同じ完了を二度受理しない。音声処理の完了を待つと停止が遅れるため、登録までを直列化する。
+function completeRegion(request, documentId) {
+    const token = { tabId: request.tabId, documentId };
+    completingRegions.add(token);
+    return withRegion(async region => {
+        if (!region || region.tabId !== request.tabId || region.requestId !== request.requestId) return;
+        if (documentId && region.documentId !== documentId) return;
+        token.documentId = region.documentId;
+        activeRegion = null;
+        await chrome.storage.session.remove(REGION_KEY);
+        if (region.documentId && !token.cancelled) {
+            // 同じ URL の再読込でも、旧文書の認識結果は再生しない。
+            const frames = await chrome.scripting.executeScript({
+                target: { tabId: region.tabId, documentIds: [region.documentId] }, func: () => true
+            }).catch(() => []);
+            if (frames?.[0]?.documentId !== region.documentId || frames[0].frameId !== 0) return;
+        }
+        if (token.cancelled) {
+            finishRegion(region);
+            return;
+        }
+        if (request.error || !request.text) {
+            notifyTab(region.tabId, { type: "OCR_STATUS", status: "error",
+                message: request.error || "文字を認識できませんでした。" });
+            return;
+        }
+        finishRegion(region);
+        return { playback: queueVoiceStart(request.text, region.tabId, region.documentId, true) };
+    }).finally(() => completingRegions.delete(token));
+}
+
+// OCR_COMPLETE はメッセージ応答チャネルを保持せず、要求IDだけを往復させる。
 async function captureAndRecognizeRegion(request, tab, documentId) {
     const guard = createCaptureTargetGuard(tab, documentId);
+    let region;
+    const isCurrent = () => region && activeRegion === region;
     try {
+        region = request.regionId == null ? await beginRegion(tab.id, documentId)
+            : await withRegion(current => current?.tabId === tab.id && current.documentId === documentId
+                && current.requestId === request.regionId ? current : null);
+        if (request.regionId != null && !await hasReaderConsent()) return false;
+        if (!isCurrent()) return false;
+        const { requestId } = region;
         let dataUrl = await guard.capture();
         if (dataUrl.length > CAPTURE_MAX_DATAURL_LENGTH) {
             dataUrl = await reencodeCaptureAsJpeg(dataUrl);
@@ -333,36 +475,27 @@ async function captureAndRecognizeRegion(request, tab, documentId) {
         if (dataUrl.length > CAPTURE_MAX_DATAURL_LENGTH) {
             throw new Error("キャプチャ画像が大きすぎます。表示倍率を下げて再度お試しください。");
         }
+        if (!isCurrent()) return false;
         await setupOffscreen();
         await guard.check();
-        const requestId = ++ocrRequestSeq;
-        latestOcrRequestByTab.set(tab.id, requestId);
+        if (!isCurrent()) return false;
         await sendToOffscreen({
             type: "OCR_RECOGNIZE",
             dataUrl,
             rect: request.rect,
+            ...(request.mixed && { mixed: request.mixed }),
             viewportWidth: request.viewportWidth,
             tabId: tab.id,
             requestId
         });
+        return isCurrent();
+    } catch (error) {
+        if (isCurrent()) await invalidatePendingOcr(tab.id, documentId);
+        else if (region && error.code !== "CAPTURE_TARGET_CHANGED") return false;
+        throw error;
     } finally {
         guard.dispose();
     }
-}
-
-// OCR_COMPLETE が今も有効な要求のものかを判定する。無効なら true を返して呼び出し側に
-// 捨てさせる。停止・別読み上げで無効化された場合は「文字認識中…」表示だけを片付ける
-// （より新しいOCRが進行中の場合はそのトーストを消さないよう何も通知しない）。
-function consumeStaleOcrCompletion(tabId, requestId) {
-    if (!Number.isInteger(requestId) || !latestOcrRequestByTab.has(tabId)) return false;
-    const latest = latestOcrRequestByTab.get(tabId);
-    if (latest === requestId) {
-        latestOcrRequestByTab.delete(tabId);
-        return false;
-    }
-    // null は次の要求が来るまで残す（同じタブに複数の古い要求が並んでいても全て捨てる）。
-    if (latest === null) notifyTab(tabId, { type: "OCR_STATUS", status: "done" });
-    return true;
 }
 
 // PNGのdataURLをJPEG（品質92%）へ再エンコードする。
@@ -496,6 +629,11 @@ async function handleShortcutRequest(tabId, source) {
 // 準備・再生中のタブでは、選択フレームを探す前に停止を受け付ける。
 async function dispatchToggleReading(tabId) {
     if (tabId == null) return;
+    if (!await ensureReaderConsent()) return;
+    if (Number.isInteger(await getLatestOcrRequest(tabId))) {
+        await invalidatePendingOcr(tabId);
+        return;
+    }
     const owner = playbackOwner === undefined ? await getPlaybackOwner() : playbackOwner;
     if (pendingVoiceStarts.has(tabId) || pendingVoiceStops.has(tabId) || owner?.tabId === tabId) {
         // 失敗理由は同じ要求への PLAYBACK_STOP_FAILED でトップフレームに返す。
@@ -513,7 +651,7 @@ async function dispatchToggleReading(tabId) {
     }
 
     // 注入待ちに別経路から新しい読み上げが始まった場合は、その要求を優先する。
-    if (pendingVoiceStarts.has(tabId) || playbackOwner?.tabId === tabId) return;
+    if (pendingVoiceStarts.has(tabId) || playbackOwner?.tabId === tabId || !await hasReaderConsent()) return;
     await sendMessageWithInjection(
         tabId,
         { type: "TOGGLE_READING" },

@@ -52,13 +52,15 @@ function stopPlaybackForTab(tabId, documentId) {
 // 手段が残らないため、鳴りっぱなしを防ぐ）。
 chrome.tabs.onRemoved.addListener((tabId) => {
     lastShortcut.delete(tabId);
-    latestOcrRequestByTab.delete(tabId);
+    void invalidatePendingOcr(tabId);
     stopPlaybackForTab(tabId);
 });
 
 // loading だけでは iframe の遷移も拾う。メイン文書の再読み込みは
 // Content Script / capture.html の pagehide で検出する。
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+    if (changeInfo.status !== "loading" && changeInfo.url === undefined) return;
+    void invalidatePendingOcr(tabId);
     if (changeInfo.status !== "loading" || changeInfo.url === undefined) return;
     stopPlaybackForTab(tabId);
 });

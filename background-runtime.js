@@ -1,6 +1,20 @@
 // 複数タブからの同時表示権要求を Promise チェーンで直列化し、1回のみ true を返す
 let updateNoticeQueue = Promise.resolve();
 
+let voicevoxConnectionProbe = null;
+
+function checkVoicevoxConnection() {
+    if (voicevoxConnectionProbe) return voicevoxConnectionProbe;
+    // 複数タブを同時に開いても同じローカル接続確認を重ねない。完了後は再確認できる。
+    voicevoxConnectionProbe = fetchWithTimeout(`${VOICEVOX_BASE_URL}/version`, {}, VOICEVOX_FETCH_TIMEOUT_MS)
+        .then((res) => {
+            const cancellation = res.body?.cancel?.();
+            cancellation?.catch?.(() => {});
+            return res.ok;
+        }).finally(() => { voicevoxConnectionProbe = null; });
+    return voicevoxConnectionProbe;
+}
+
 function claimUpdateNotice() {
     const next = updateNoticeQueue.then(() => new Promise((resolve) => {
         if (!chrome.storage?.local) {
@@ -87,6 +101,20 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     }
 
     switch (request.type) {
+        case "SET_READER_CONSENT":
+            respondWith(setReaderConsent(request.allowed), sendResponse);
+            return true;
+        case "TAKE_CAPTURE":
+            respondWith(hasReaderConsent().then(allowed => allowed ? takeCapture(request.captureId) : null),
+                sendResponse, dataUrl => ({ success: !!dataUrl, dataUrl }));
+            return true;
+        case "CANCEL_REGION":
+            respondWith(invalidatePendingOcr(sender.tab.id, sender.documentId), sendResponse);
+            return true;
+        case "BEGIN_REGION":
+            respondWith(beginRegion(sender.tab.id, sender.documentId), sendResponse,
+                region => ({ success: region === activeRegion, regionId: region.requestId }));
+            return true;
         case "CLAIM_UPDATE_NOTICE": {
             // タブのトップフレーム (frameId === undefined || frameId === 0) からの要求のみ許可する
             const isTopFrame = sender?.tab != null && (sender.frameId === undefined || sender.frameId === 0);
@@ -126,15 +154,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
             return true;
 
         case "CHECK_CONNECTION":
-            respondWith(
-                fetchWithTimeout(`${VOICEVOX_BASE_URL}/version`, {}, VOICEVOX_FETCH_TIMEOUT_MS)
-                    .then((res) => {
-                        const cancellation = res.body?.cancel?.();
-                        cancellation?.catch?.(() => {});
-                        return res.ok;
-                    }),
-                sendResponse,
-                (ok) => ({ success: ok }));
+            respondWith(checkVoicevoxConnection(), sendResponse, (ok) => ({ success: ok }));
             return true;
 
         case "GET_SPEAKERS":
@@ -158,9 +178,12 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
             return true;
 
         case "GENERATE_VOICE":
-            // 新しい読み上げの開始は、そのタブで進行中の範囲OCRを無効化する
-            // （古い認識結果が後から届いてこの読み上げを中断しないように）。
-            invalidatePendingOcr(sender.tab?.id);
+            if (request.regionId != null) {
+                respondWith(completeRegion({ ...request, tabId: sender.tab.id, requestId: request.regionId }, sender.documentId)
+                    .then(result => result?.playback ?? { success: true, cancelled: true }), sendResponse, result => result);
+                return true;
+            }
+            void invalidatePendingOcr();
             queueVoiceStart(request.text, sender.tab?.id ?? null,
                 sender.frameId === 0 ? sender.documentId : undefined).then(sendResponse);
             return true;
@@ -171,7 +194,8 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
             return true;
 
         case "PLAYBACK_PAGE_HIDDEN":
-            respondWith(Promise.resolve(stopPlaybackForTab(sender.tab.id, sender.documentId)), sendResponse);
+            respondWith(Promise.all([invalidatePendingOcr(sender.tab.id, sender.documentId),
+                stopPlaybackForTab(sender.tab.id, sender.documentId)]), sendResponse);
             return true;
 
         case "PLAYBACK_PAGE_READY":
@@ -186,7 +210,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
                 return false;
             }
             captureAndRecognizeRegion(request, tab, sender.documentId)
-                .then(() => sendResponse({ success: true }))
+                .then(started => sendResponse(started ? { success: true } : { success: true, cancelled: true }))
                 .catch((err) => {
                     if (err.code !== "CAPTURE_TARGET_CHANGED") {
                         console.warn("Background: 範囲OCRの開始に失敗:", err.message);
@@ -202,34 +226,15 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         }
 
         case "OCR_PROGRESS":
-            // offscreen からのOCR進行状況を要求元タブへ転送する
-            notifyTab(request.tabId, { type: "OCR_PROGRESS", progress: request.progress });
-            return false;
-
-        case "OCR_COMPLETE": {
-            // offscreen でのOCR完了。認識テキストを既存の読み上げパイプラインへ流す。
-            const tabId = request.tabId ?? null;
-            // 選び直し・停止・別の読み上げ開始で古くなった要求の結果は使わない。
-            if (consumeStaleOcrCompletion(tabId, request.requestId)) return false;
-            if (request.error || !request.text) {
-                notifyTab(tabId, {
-                    type: "OCR_STATUS",
-                    status: "error",
-                    message: request.error || "文字を認識できませんでした。"
-                }, "OCRエラー通知の送信失敗");
-                return false;
-            }
-            notifyTab(tabId, { type: "OCR_STATUS", status: "done" });
-            queueVoiceStart(request.text, tabId).then((res) => {
-                if (!res.success) {
-                    notifyTab(tabId, {
-                        type: "OCR_STATUS", status: "error",
-                        message: `読み上げを開始できませんでした: ${res.error}`
-                    }, "読み上げ開始エラー通知の送信失敗");
+            void getLatestOcrRequest(request.tabId).then(id => {
+                if (id != null && id === request.requestId) {
+                    notifyTab(request.tabId, { type: "OCR_PROGRESS", progress: request.progress });
                 }
             });
             return false;
-        }
+        case "OCR_COMPLETE":
+            respondWith(completeRegion(request).then(result => result?.playback), sendResponse);
+            return true;
 
         case "PLAYBACK_STARTED":
         case "PLAYBACK_ENDED":
@@ -280,8 +285,18 @@ function notifyVoiceRequest(owner, type, details) {
     if (owner) notifyTab(owner.tabId, { type, requestId: owner.uiRequestId ?? owner.requestId, ...details });
 }
 
-function queueVoiceStart(text, tabId, documentId) {
-    const start = { tabId, requestId: crypto.randomUUID(), documentId, cancelled: false };
+function cancelPreparingRegions() {
+    for (const pending of pendingVoiceStarts.values()) {
+        if (!pending.fromRegion || pending.cancelled) continue;
+        pending.cancelled = true;
+        pendingVoiceStarts.delete(pending.tabId);
+        notifyVoiceRequest(pending, "PLAYBACK_STOPPED");
+    }
+}
+
+function queueVoiceStart(text, tabId, documentId, fromRegion = false) {
+    if (!fromRegion) cancelPreparingRegions();
+    const start = { tabId, fromRegion, requestId: crypto.randomUUID(), documentId, cancelled: false };
     pendingVoiceStarts.set(tabId, start);
     notifyVoiceRequest(start, "PLAYBACK_PREPARING");
     const isCurrent = () => !start.cancelled && pendingVoiceStarts.get(tabId) === start;
@@ -290,6 +305,10 @@ function queueVoiceStart(text, tabId, documentId) {
     return enqueueVoiceOperation(async () => {
         try {
             if (!isCurrent()) return cancelled;
+            if (!await ensureReaderConsent()) {
+                if (isCurrent()) notifyVoiceRequest(start, "PLAYBACK_STOPPED");
+                return { success: false, reported: true, consentRequired: true };
+            }
             const result = await chrome.storage.local.get(Object.keys(SETTING_DEFAULTS));
             if (!isCurrent()) return cancelled;
             const settings = { ...SETTING_DEFAULTS, ...result };
@@ -354,8 +373,7 @@ function queueVoiceStart(text, tabId, documentId) {
 }
 
 function stopAllForTab(tabId) {
-    invalidatePendingOcr(tabId);
-    return queueVoiceStop(tabId);
+    return Promise.all([invalidatePendingOcr(tabId), queueVoiceStop(tabId)]).then(([, result]) => result);
 }
 
 async function recordVoiceStopFailure(owner, target, error) {

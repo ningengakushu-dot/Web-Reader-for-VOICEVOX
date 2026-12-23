@@ -17,7 +17,7 @@ function createHarness({ voiceError } = {}) {
     let stops = 0;
     let playback;
     const storage = {
-        local: { get(_keys, cb) { cb?.({}); }, set(_value, cb) { cb?.(); }, remove(_key, cb) { cb?.(); } },
+        local: { get(_keys, cb) { if (_keys === "readerConsentVersion") return Promise.resolve({ readerConsentVersion: 1 }); cb?.({}); }, set(_value, cb) { cb?.(); }, remove(_key, cb) { cb?.(); } },
         session: {
             async get(key) { return { [key]: playback }; },
             async set(value) { playback = Object.values(value)[0]; },

@@ -3,7 +3,7 @@ import http from 'node:http';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
+const root = process.env.OCR_EXTENSION_PATH || fileURLToPath(new URL('../', import.meta.url));
 const { chromium } = createRequire(new URL('./ocr-e2e/package.json', import.meta.url))('playwright-core');
 const wav = Buffer.alloc(44 + 24000 * 2);
 wav.write('RIFF', 0); wav.writeUInt32LE(wav.length - 8, 4);
@@ -105,7 +105,7 @@ try {
     let worker = context.serviceWorkers()[0]
         || await context.waitForEvent('serviceworker', { timeout: 8000 });
     await worker.evaluate(async () => {
-        await chrome.storage.local.set({ synthesisMode: 'auto', speakerId: 1 });
+        await chrome.storage.local.set({ synthesisMode: 'auto', speakerId: 1, readerConsentVersion: 1 });
         globalThis.stopProbe = [];
         chrome.runtime.onMessage.addListener(message => {
             if (message.type !== 'STOP_ALL' || typeof stopAllForTab !== 'function') stopProbe.push(message.type);

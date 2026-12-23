@@ -3,7 +3,7 @@ import http from 'node:http';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
+const root = process.env.OCR_EXTENSION_PATH || fileURLToPath(new URL('../', import.meta.url));
 const require = createRequire(new URL('./ocr-e2e/package.json', import.meta.url));
 const { chromium } = require('playwright-core');
 const { createCanvas, loadImage } = require('@napi-rs/canvas');
@@ -19,8 +19,12 @@ try {
     context = await chromium.launchPersistentContext('', {
         executablePath: process.env.OCR_CHROMIUM, headless: true,
         viewport: { width: 1000, height: 700 },
-        args: [`--disable-extensions-except=${root}`, `--load-extension=${root}`]
+        ignoreDefaultArgs: ['--disable-extensions'],
+        args: ['--enable-unsafe-extension-debugging']
     });
+    const cdp = await context.browser().newBrowserCDPSession();
+    await cdp.send('Extensions.loadUnpacked', { path: root });
+    await cdp.detach();
     const worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
     // serviceworkerイベントはimportScriptsの完了より先に届くことがある。
     await worker.evaluate(async () => {
@@ -29,6 +33,7 @@ try {
             if (Date.now() > deadline) throw new Error('extension service worker did not initialize');
             await new Promise(resolve => setTimeout(resolve, 10));
         }
+        await chrome.storage.local.set({ readerConsentVersion: 1 });
         // エンジンやOCRへ実データを送らず、画像を渡したかだけ記録する。
         globalThis.fetch = async () => new Response('', { status: 503 });
         globalThis.captureProbe = { messages: [], calls: 0, pause: false };

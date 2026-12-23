@@ -23,6 +23,15 @@ function load(file, chrome) {
     const captureSender = { id: 'ext-id', url: 'chrome-extension://ext-id/capture.html?cid=123' };
     const offscreenSender = { id: 'ext-id', url: 'chrome-extension://ext-id/offscreen.html' };
 
+    const consent = { type: 'SET_READER_CONSENT', allowed: true };
+    assert.equal(bg.validateRequest(consent, tabSender).ok, false);
+    assert.equal(bg.validateRequest(consent, captureSender).ok, false);
+    assert.equal(bg.validateRequest(consent, optionsSender).ok, true);
+    assert.equal(bg.validateRequest({ ...consent, allowed: 'false' }, optionsSender).ok, false);
+    const take = { type: 'TAKE_CAPTURE', captureId: '123' };
+    assert.equal(bg.validateRequest(take, tabSender).ok, false);
+    assert.equal(bg.validateRequest(take, captureSender).ok, true);
+    assert.equal(bg.validateRequest({ ...take, captureId: '456' }, captureSender).ok, false);
     let result = bg.validateRequest({ type: 'GET_SPEAKERS' }, { id: 'other' });
     assert.strictEqual(result.ok, false);
     assert.match(result.error, /送信元/);

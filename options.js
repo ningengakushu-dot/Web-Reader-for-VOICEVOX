@@ -666,6 +666,35 @@ document.addEventListener('DOMContentLoaded', () => {
         saveBtn.disabled = show;
     }
 
+    const accept = document.getElementById('reader-accept');
+    const decline = document.getElementById('reader-decline');
+    const revoke = document.getElementById('reader-revoke');
+    const privacyStatus = document.getElementById('reader-status');
+    function reflectConsent(allowed) {
+        accept.hidden = decline.hidden = allowed;
+        revoke.hidden = !allowed;
+        document.getElementById('consent-explanation').hidden = allowed;
+    }
+    async function chooseConsent(allowed) {
+        accept.disabled = decline.disabled = revoke.disabled = true;
+        const result = await runtimeMessaging.requestOrNull({ type: 'SET_READER_CONSENT', allowed });
+        if (result?.success) {
+            reflectConsent(allowed);
+            privacyStatus.textContent = allowed ? '有効にしました。元のページでもう一度操作してください。'
+                : '読み上げと画面取得を無効にしました。';
+        } else {
+            privacyStatus.textContent = '変更を完了できませんでした。設定画面を開き直してください。';
+        }
+        accept.disabled = decline.disabled = revoke.disabled = false;
+    }
+    accept.addEventListener('click', () => chooseConsent(true));
+    decline.addEventListener('click', () => chooseConsent(false));
+    revoke.addEventListener('click', () => chooseConsent(false));
+    chrome.storage.local.get('readerConsentVersion').then(data => reflectConsent(data?.readerConsentVersion === 1))
+        .catch(() => reflectConsent(false));
+    chrome.storage.onChanged?.addListener((changes, area) => {
+        if (area === 'local' && changes.readerConsentVersion) reflectConsent(changes.readerConsentVersion.newValue === 1);
+    });
     initEnginePanel();
     init();
 });

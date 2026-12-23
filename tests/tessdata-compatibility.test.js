@@ -61,13 +61,21 @@ assert.equal(createWorkerArgs[2].cacheMethod, undefined,
     'キャッシュを無効化せず、世代切替後は既定のwrite方式で再利用する');
 assert.equal(createWorkerArgs[3], initConfig, 'createWorkerのinit configをそのまま渡す');
 
-for (const page of ['offscreen.html', 'capture.html']) {
-    const html = fs.readFileSync(path.join(root, page), 'utf8');
-    const tesseractIndex = html.indexOf('vendor/tesseract/tesseract.min.js');
-    const cacheConfigIndex = html.indexOf('tesseract-cache-config.js');
-    const ocrCommonIndex = html.indexOf('ocr-common.js');
+const read = (name) => fs.readFileSync(path.join(root, name), 'utf8');
+const captureHtml = read('capture.html');
+const offscreenHtml = read('offscreen.html');
+const offscreenOcr = read('offscreen-ocr.js');
+for (const [name, source] of [['capture.html', captureHtml], ['offscreen-ocr.js', offscreenOcr]]) {
+    const tesseractIndex = source.indexOf('vendor/tesseract/tesseract.min.js');
+    const cacheConfigIndex = source.indexOf('tesseract-cache-config.js');
+    const ocrCommonIndex = source.indexOf('ocr-common.js');
     assert.ok(tesseractIndex >= 0 && cacheConfigIndex > tesseractIndex && ocrCommonIndex > cacheConfigIndex,
-        `${page}: Tesseract本体の後、OCR共通処理の前にキャッシュ設定を読み込む`);
+        `${name}: Tesseract本体の後、OCR共通処理の前にキャッシュ設定を読み込む`);
+}
+for (const file of ['vendor/tesseract/tesseract.min.js', 'tesseract-cache-config.js',
+    'ocr-image.js', 'ocr-refine.js', 'ocr-common.js']) {
+    assert.ok(fs.existsSync(path.join(root, file)), `${file}: OCR依存がソースに存在する`);
+    assert.ok(!offscreenHtml.includes(file), `${file}: 通常の音声再生用ページは先に読み込まない`);
 }
 
 const packScript = fs.readFileSync(path.join(root, 'tools', 'pack.ps1'), 'utf8');

@@ -96,12 +96,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                 .catch(error => sendResponse({ success: false, error: safeErrorMessage(error) }));
             return true; // AudioContextとreaderの終了が完了するまで成功を返さない
         case 'PREWARM_OCR':
-            // 範囲選択中の先読み。横書きは実測で圧倒的に多いので jpn だけ用意する
-            // （縦書きが必要になった場合はそのとき生成される）。
-            getOcrWorker("jpn").catch(() => {});
-            // 範囲選択をやめた場合にワーカーが残り続けないよう、解放予約も入れておく
-            // （実際にOCRが始まれば recognizeRegion 側で取り消される）。
-            scheduleOcrWorkerIdleRelease();
+            prewarmOcrWorker().catch(() => {});
             sendResponse({ success: true });
             break;
         case 'OCR_RECOGNIZE':
@@ -120,29 +115,64 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
 // --- ページ内範囲選択OCR ---
 
+// 通常の読み上げでは OCR 本体を読まない。既存のクラシックスクリプトの依存順序を
+// 維持し、拡張に同梱した固定ファイルだけを選択開始または認識要求に応じて読み込む。
+const OFFSCREEN_OCR_SCRIPTS = [
+    "vendor/tesseract/tesseract.min.js",
+    "tesseract-cache-config.js",
+    "ocr-image.js",
+    "ocr-refine.js",
+    "ocr-common.js"
+];
+let loadedOcrScriptCount = 0;
+let ocrRuntimePromise = null;
+
+async function initializeOcrRuntime() {
+    while (loadedOcrScriptCount < OFFSCREEN_OCR_SCRIPTS.length) {
+        const path = OFFSCREEN_OCR_SCRIPTS[loadedOcrScriptCount];
+        const script = document.createElement("script");
+        script.src = chrome.runtime.getURL(path);
+        try {
+            await new Promise((resolve, reject) => {
+                script.onload = resolve;
+                script.onerror = () => reject(new Error("文字認識の準備に失敗しました。"));
+                document.head.appendChild(script);
+            });
+            loadedOcrScriptCount++;
+        } finally {
+            script.remove();
+        }
+    }
+
+    // 主経路（元寸・全文）の進捗だけを通知する。向きの比較や精錬では複数の
+    // ワーカーが交互に進捗を報告するため、各認識の数値を累積できない。
+    const progress = createPrimaryOcrProgressTracker();
+    const workers = createOcrWorkerPool((message, source) => {
+        if (ocrProgressTabId == null) return;
+        const value = progress.update(message, source);
+        if (value != null) {
+            notifyBackground("OCR_PROGRESS", {
+                tabId: ocrProgressTabId, requestId: ocrProgressRequestId,
+                progress: value
+            });
+        }
+    });
+    return { progress, workers };
+}
+
+function getOcrRuntime() {
+    // 先読みと認識で初期化を共有する。失敗時は未読ファイルから再試行し、
+    // 読み込み済みスクリプトのトップレベル宣言を重複させない。
+    ocrRuntimePromise ??= initializeOcrRuntime().catch((error) => {
+        ocrRuntimePromise = null;
+        throw error;
+    });
+    return ocrRuntimePromise;
+}
+
 // 進行状況の通知先タブ（OCR実行中のみ設定）
 let ocrProgressTabId = null;
-// 表示には主経路（元寸・全文）の認識の進捗だけを使う。方向判定の並行認識や
-// 精錬・局所確認は回数が入力次第で変わるうえ、横書き・縦書きworkerが並行して
-// 交互に 0→1 を報告するため、全部をつなぎ合わせる方式は成り立たない
-// （かつては進捗の後退から回の切り替わりを推定していたが、並行化により
-// 開始直後に表示が100%近くへ張り付いていた）。どの認識が主経路かの判別と
-// ゲージへの変換は ocr-common.js（createPrimaryOcrProgressTracker）に集約している。
-const ocrDisplayProgress = createPrimaryOcrProgressTracker();
-
-// OCRワーカーは組版方向（横書き jpn / 縦書き jpn_vert）ごとに初回利用時に生成し、
-// 以降のOCRで使い回す。この offscreen document が破棄された場合は次回作成時に再生成される。
-const ocrWorkers = createOcrWorkerPool((m, source) => {
-    if (ocrProgressTabId == null) return;
-    const progress = ocrDisplayProgress.update(m, source);
-    if (progress != null) {
-        notifyBackground("OCR_PROGRESS", {
-            tabId: ocrProgressTabId,
-            progress
-        });
-    }
-});
-const getOcrWorker = ocrWorkers.get;
+let ocrProgressRequestId = null;
 
 // 範囲OCR要求を1件ずつ順に処理するチェーン。共有Tesseractワーカーの recognize は
 // 並行呼び出しに耐えず、進捗通知先 ocrProgressTabId もモジュールグローバルのため、
@@ -159,27 +189,92 @@ function enqueueOcrRecognition(message) {
     return true;
 }
 
-// ハングした可能性のあるワーカーを破棄し、次回のOCRで作り直させる（認識タイムアウト時に使用）。
-const resetOcrWorkers = ocrWorkers.terminate;
+async function prewarmOcrWorker() {
+    const { workers } = await getOcrRuntime();
+    // 選択を中止した場合も解放する。認識中は認識側で終了時に予約する。
+    if (pendingOcrRequests === 0) scheduleOcrWorkerIdleRelease(workers);
+    // 選択中は横書きモデルだけを用意し、縦書きモデルは必要になるまで待つ。
+    await workers.get("jpn");
+}
+
+// Mixed selections already have exact text. Only add independently
+// confirmed captions, never a whole-image OCR guess from an icon or photo.
+async function readMixedRegion(canvas, selection, scale, mixed, getOcrWorker) {
+    const labels = mixed.images.map(() => "");
+    let worker, budget;
+    for (const [i, { rect }] of mixed.images.entries()) {
+        if (budget && (!budget.remaining || Date.now() >= budget.deadline)) break;
+        const x = Math.max(0, Math.round(rect.x * scale) - Math.round(selection.x * scale));
+        const y = Math.max(0, Math.round(rect.y * scale) - Math.round(selection.y * scale));
+        const width = Math.min(canvas.width - x, Math.round(rect.width * scale));
+        const height = Math.min(canvas.height - y, Math.round(rect.height * scale));
+        if (width < 36 || height < 32 || width * height > OCR_ILLUSTRATION_MAX_AREA) continue;
+        const crop = cropToOcrCanvas(canvas, x, y, width, height);
+        const grid = findOcrGrid(crop);
+        if (grid) {
+            worker ??= await getOcrWorker("jpn");
+            budget ??= createIllustrationBudget();
+            const table = await recognizeOcrGrid(grid, toGrayscale(crop), worker, budget);
+            if (table) {
+                labels[i] = gridSpeechText(table.cells);
+                continue;
+            }
+        }
+        const layout = findOcrIllustrationLayout(crop);
+        if (!layout?.panels?.length && !layout?.callouts) continue;
+        worker ??= await getOcrWorker("jpn");
+        budget ??= createIllustrationBudget();
+        const grayscale = toGrayscale(crop);
+        // The DOM path has no primary OCR pass. A heading can share the
+        // drawing's height, so supply the same line evidence as image-only
+        // selections, charging this pass against the shared crop budget.
+        let primary = null;
+        if (layout.callouts && width * height <= 450_000 && budget.remaining && Date.now() < budget.deadline) {
+            budget.remaining--;
+            const pass = await worker.recognize(grayscale, {}, { text: true, blocks: true });
+            primary = pass.data;
+        }
+        const result = await recognizeOcrIllustration(layout, grayscale, primary, worker, budget);
+        if (result?.text) labels[i] = cleanForSpeech(normalizeOcrText(result.text));
+    }
+    if (!labels.some(Boolean)) return mixed.fallback;
+    const text = joinMixedRegion(mixed.parts, labels);
+    return text && text.length <= 200000 ? text : mixed.fallback;
+}
+
+function joinMixedRegion(parts, labels) {
+    const sequence = [parts[0]];
+    const key = text => text.replace(/\s/gu, "");
+    for (const [i, label] of labels.entries()) {
+        const before = parts[i].split("\n").at(-1);
+        const after = parts[i + 1].split("\n")[0];
+        if (label && key(label) !== key(before) && key(label) !== key(after)) sequence.push(label);
+        sequence.push(parts[i + 1]);
+    }
+    return sequence.filter(Boolean).join("\n");
+}
 
 /**
  * キャプチャ画像から選択範囲を切り出してOCRし、結果を background へ通知する。
  * rect はビューポートのCSSピクセル座標、キャプチャ画像は物理ピクセルのため、
  * 画像幅とビューポート幅の比率で座標変換する（devicePixelRatio・ズーム両対応）。
  */
-async function recognizeRegion({ dataUrl, rect, viewportWidth, tabId, requestId }) {
+async function recognizeRegion({ dataUrl, rect, viewportWidth, tabId, requestId, mixed }) {
     ocrProgressTabId = tabId ?? null;
-    ocrDisplayProgress.reset();
+    ocrProgressRequestId = requestId;
     cancelOcrWorkerIdleRelease();
     // requestId は background が古い要求の結果を捨てるための通し番号。そのまま返す。
     const complete = (payload) => notifyBackground("OCR_COMPLETE",
         Number.isInteger(requestId) ? { tabId, requestId, ...payload } : { tabId, ...payload });
+    let runtime;
     try {
+        runtime = await getOcrRuntime();
+        runtime.progress.reset();
         const blob = await (await fetch(dataUrl)).blob();
         const bitmap = await createImageBitmap(blob);
         let canvas;
+        const scale = viewportWidth > 0 ? bitmap.width / viewportWidth : 1;
         try {
-            const scale = viewportWidth > 0 ? bitmap.width / viewportWidth : 1;
             const sx = Math.max(0, Math.min(Math.round(rect.x * scale), bitmap.width - 1));
             const sy = Math.max(0, Math.min(Math.round(rect.y * scale), bitmap.height - 1));
             const sw = Math.max(1, Math.min(Math.round(rect.width * scale), bitmap.width - sx));
@@ -189,14 +284,27 @@ async function recognizeRegion({ dataUrl, rect, viewportWidth, tabId, requestId 
             bitmap.close();
         }
 
+        if (mixed) {
+            let text;
+            try {
+                text = await withOcrTimeout(readMixedRegion(canvas, rect, scale, mixed, runtime.workers.get),
+                    OCR_RECOGNIZE_TIMEOUT_MS, "図版の文字認識がタイムアウトしました。");
+            } catch (error) {
+                if (error.isOcrTimeout) runtime.workers.terminate();
+                text = mixed.fallback;
+            }
+            complete({ text });
+            return;
+        }
+
         // 組版方向（横書き/縦書き）を自動判定して認識する。
         // 認識がハングしても進捗トーストが残り続けないよう、タイムアウトで打ち切る。
         const data = await withOcrTimeout(
-            recognizeWithOrientation(canvas, getOcrWorker),
+            recognizeWithOrientation(canvas, runtime.workers.get),
             OCR_RECOGNIZE_TIMEOUT_MS,
             "文字認識に時間がかかりすぎました。範囲を狭めてお試しください。"
         );
-        const text = cleanForSpeech(normalizeOcrText(data.text));
+        const text = data.cells ? gridSpeechText(data.cells) : cleanForSpeech(normalizeOcrText(data.text));
 
         if (!text) {
             complete({ error: "文字を認識できませんでした。範囲を変えてお試しください。" });
@@ -206,11 +314,11 @@ async function recognizeRegion({ dataUrl, rect, viewportWidth, tabId, requestId 
     } catch (err) {
         console.error("Offscreen: OCR失敗:", err);
         // タイムアウトはワーカーがハングした可能性が高いため破棄して作り直させる
-        if (err && err.isOcrTimeout) resetOcrWorkers();
+        if (err?.isOcrTimeout) runtime?.workers.terminate();
         complete({ error: `文字認識に失敗しました: ${err.message}` });
     } finally {
         ocrProgressTabId = null;
-        scheduleOcrWorkerIdleRelease();
+        if (runtime) scheduleOcrWorkerIdleRelease(runtime.workers);
     }
 }
 
@@ -225,11 +333,11 @@ function cancelOcrWorkerIdleRelease() {
     }
 }
 
-function scheduleOcrWorkerIdleRelease() {
+function scheduleOcrWorkerIdleRelease(workers) {
     cancelOcrWorkerIdleRelease();
     ocrIdleTimer = setTimeout(() => {
         ocrIdleTimer = null;
-        resetOcrWorkers();
+        workers.terminate();
     }, OCR_WORKER_IDLE_RELEASE_MS);
 }
 
@@ -250,6 +358,7 @@ function scheduleOcrWorkerIdleRelease() {
     // ストリーミング再生する。超過・通信失敗は、出力前に通常合成へ戻す。
     const BUFFER_SECONDS_LIMIT = 5;
     const MAX_AUDIO_BYTES = 128 * 1024 * 1024;
+    const NATIVE_LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
     const cache = new Map();
     // 停止直後に次の再生が来ても、前のAudioContext.close()完了を先に待つ。
     let pendingContextClose = Promise.resolve();
@@ -329,7 +438,7 @@ function scheduleOcrWorkerIdleRelease() {
         let supported = false;
         let fingerprint = null;
         try {
-            const get = (path) => fetch(VOICEVOX_BASE_URL + path, { signal: controller.signal })
+            const get = (path) => fetch(VOICEVOX_BASE_URL + path, { redirect: "error", credentials: "omit", cache: "no-store", signal: controller.signal })
                 .then(async (res) => {
                     if (!res.ok) throw new Error("ENGINE capability status " + res.status);
                     return readJsonResponseWithLimit(res, 1024 * 1024, CAPABILITY_TIMEOUT_MS);
@@ -640,16 +749,34 @@ function scheduleOcrWorkerIdleRelease() {
                     Math.max(1, (firstScheduledAt - context.currentTime) * 1000));
             }
 
-            function acceptPcm(bytes) {
-                const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-                let position = 0;
-                function frame(frameView, at) {
-                    for (let channel = 0; channel < meta.channels; channel++) {
-                        channelData[channel][frameIndex] =
-                            frameView.getInt16(at + channel * 2, true) / 32768;
+            function writePcmFrames(bytes, position, frames) {
+                const { channels, block } = meta;
+                const offset = bytes.byteOffset + position;
+                const endFrame = frameIndex + frames;
+                // A typed view avoids decoding byte order per sample. Fetch may
+                // split the WAV at an odd byte, so retain an unaligned path.
+                if (NATIVE_LITTLE_ENDIAN && offset % 2 === 0) {
+                    const samples = new Int16Array(bytes.buffer, offset, frames * channels);
+                    for (let channel = 0; channel < channels; channel++) {
+                        const target = channelData[channel];
+                        for (let frame = frameIndex, sample = channel; frame < endFrame; frame++, sample += channels) {
+                            target[frame] = samples[sample] / 32768;
+                        }
                     }
-                    frameIndex++;
+                } else {
+                    const view = new DataView(bytes.buffer, offset, frames * block);
+                    for (let channel = 0; channel < channels; channel++) {
+                        const target = channelData[channel];
+                        for (let frame = frameIndex, at = channel * 2; frame < endFrame; frame++, at += block) {
+                            target[frame] = view.getInt16(at, true) / 32768;
+                        }
+                    }
                 }
+                frameIndex = endFrame;
+            }
+
+            function acceptPcm(bytes) {
+                let position = 0;
                 if (pcmLeftCount) {
                     const needed = meta.block - pcmLeftCount;
                     const take = Math.min(needed, bytes.length);
@@ -657,13 +784,14 @@ function scheduleOcrWorkerIdleRelease() {
                     pcmLeftCount += take;
                     position = take;
                     if (pcmLeftCount === meta.block) {
-                        frame(new DataView(pcmLeft.buffer), 0);
+                        writePcmFrames(pcmLeft, 0, 1);
                         pcmLeftCount = 0;
                     }
                 }
-                while (position + meta.block <= bytes.length) {
-                    frame(view, position);
-                    position += meta.block;
+                const frames = Math.floor((bytes.length - position) / meta.block);
+                if (frames > 0) {
+                    writePcmFrames(bytes, position, frames);
+                    position += frames * meta.block;
                 }
                 if (position < bytes.length) {
                     pcmLeft.set(bytes.subarray(position), 0);
@@ -676,6 +804,7 @@ function scheduleOcrWorkerIdleRelease() {
                 const response = await timed(fetch(VOICEVOX_BASE_URL +
                     "/streaming_synthesis?speaker=" + encodeURIComponent(speaker)
                     + `&segment_length=${BUFFER_SECONDS_LIMIT}&start_offset=0`, {
+                    redirect: "error", credentials: "omit", cache: "no-store",
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify(query),
@@ -779,8 +908,17 @@ function enqueueTexts(texts, settings) {
     // 音切れ対策が確立している従来の先読み経路を複数文では優先する。
     const playbackSettings = texts.length > 1
         ? { ...settings, synthesisMode: "normal" } : settings;
+    const previousByText = new Map();
     for (const text of texts) {
-        textQueue.push({ text, settings: playbackSettings });
+        const item = { text, settings: playbackSettings };
+        const previous = previousByText.get(text);
+        if (previous) {
+            previous.repeatGroup ??= {};
+            previous.hasLaterRepeat = true;
+            item.repeatGroup = previous.repeatGroup;
+        }
+        previousByText.set(text, item);
+        textQueue.push(item);
     }
     processSynthesis();
 }
@@ -802,7 +940,24 @@ const MAX_CONSECUTIVE_SYNTHESIS_FAILURES = 3;
 const STREAMING_PREPARATION_CANCEL_WAIT_MS = 1200;
 // 近い音声長は WAV ヘッダーで確かめる。モーラ長の合計と実 WAV には丸め等の差がある。
 const STREAMING_DURATION_MARGIN_SECONDS = 0.5;
+const MAX_REPEAT_WAV_BYTES = 512 * 1024;
+const MAX_REPEAT_WAV_ITEMS = 8;
+const repeatWavs = new Map();
 let consecutiveSynthesisFailures = 0;
+
+function rememberRepeatWav(group, query, blob) {
+    if (blob.size > MAX_REPEAT_WAV_BYTES) return;
+    repeatWavs.delete(group);
+    let bytes = blob.size;
+    for (const cached of repeatWavs.values()) bytes += cached.blob.size;
+    while (bytes > MAX_REPEAT_WAV_BYTES || repeatWavs.size >= MAX_REPEAT_WAV_ITEMS) {
+        const oldest = repeatWavs.keys().next().value;
+        bytes -= repeatWavs.get(oldest).blob.size;
+        repeatWavs.delete(oldest);
+    }
+    // 先読み範囲を超えた文のために、クエリを保持し続けない。
+    repeatWavs.set(group, { query: new WeakRef(query), blob });
+}
 
 function safeErrorMessage(error) {
     try {
@@ -884,12 +1039,14 @@ async function prepareSynthesisWindow(item, generation) {
     // 45〜450秒相当、かつ1024件で上限を固定し、全文分を無制限には保持しない。
     const headroom = Math.max(0.1, 1 - synthesisSecondsPerAudioSecond * 1.2);
     const lookaheadSeconds = MAX_READY_AUDIO_SECONDS / headroom;
+    const preparedRepeats = new Map();
     for (let index = -1; index < textQueue.length; index++) {
         if (index >= 0 && (count >= MAX_QUERY_LOOKAHEAD_ITEMS || seconds >= lookaheadSeconds)) break;
         const pending = index < 0 ? item : textQueue[index];
         if (!pending.query && !pending.queryError) {
             try {
-                const query = await trackNormalRequest(prepareVoiceQuery(pending.text, pending.settings));
+                const query = preparedRepeats.get(pending.repeatGroup)
+                    ?? await trackNormalRequest(prepareVoiceQuery(pending.text, pending.settings));
                 if (generation !== synthesisGeneration) return false;
                 pending.query = query;
                 pending.durationSec = estimateQueryDurationSec(query, pending.settings.speedScale);
@@ -902,6 +1059,7 @@ async function prepareSynthesisWindow(item, generation) {
         // 失敗は元の合成キューの順番で処理し、分割再試行とエラー通知の契約を保つ。
         // 到達不能のまま後続全件に同じ要求を出さない。
         if (pending.queryError) break;
+        if (pending.repeatGroup) preparedRepeats.set(pending.repeatGroup, pending.query);
         seconds += pending.durationSec;
         count++;
     }
@@ -989,15 +1147,20 @@ async function processSynthesis() {
         activeSynthesis = { durationSec: item.durationSec, startedAt: audioClockMs() };
         processPlayback();
         if (generation !== synthesisGeneration) return;
-        const audio = generateVoiceBlob(item.text, item.settings, item.query);
-        const { url: blobUrl, durationSec } = await trackNormalRequest(audio);
+        const cached = repeatWavs.get(item.repeatGroup);
+        const reused = cached && cached.query.deref() === item.query ? cached.blob : null;
+        if (!item.hasLaterRepeat) repeatWavs.delete(item.repeatGroup);
+        const { url: blobUrl, durationSec, blob } = reused
+            ? { url: URL.createObjectURL(reused), durationSec: item.durationSec, blob: reused }
+            : await trackNormalRequest(generateVoiceBlob(item.text, item.settings, item.query, item.durationSec));
         // 合成中に stopAll() が走った場合、生成済み Blob を破棄して状態を触らない
         if (generation !== synthesisGeneration) {
             URL.revokeObjectURL(blobUrl);
             return;
         }
         const elapsedSec = Math.max(0, audioClockMs() - activeSynthesis.startedAt) / 1000;
-        if (durationSec > 0) synthesisSecondsPerAudioSecond = elapsedSec / durationSec;
+        if (!reused && durationSec > 0) synthesisSecondsPerAudioSecond = elapsedSec / durationSec;
+        if (item.hasLaterRepeat) rememberRepeatWav(item.repeatGroup, item.query, blob);
         activeSynthesis = null;
         consecutiveSynthesisFailures = 0;
         audioQueue.push({ url: blobUrl, text: item.text, durationSec });
@@ -1031,6 +1194,7 @@ async function processSynthesis() {
             if (unreachable) globalThis.VVRadioStreaming?.invalidate?.();
             if (unreachable || consecutiveSynthesisFailures >= MAX_CONSECUTIVE_SYNTHESIS_FAILURES) {
                 textQueue = [];
+                repeatWavs.clear();
             }
             // HTTP ステータスなど、利用者向けの文言を持つエラーはそのまま伝える。
             const message = safeErrorMessage(err);
@@ -1119,40 +1283,39 @@ function voicevoxUnexpectedResponseError() {
     return error;
 }
 
-// ===== 括弧が作る不自然な間を取り除く =====
-//
-// 括弧そのものは読まれないが、開き・閉じの両方が「間」を作り、直後の助詞を別の
-// アクセント句へ切り離す。実測（VOICEVOX 0.25.2 / 話者1）:
-//   彼は「はい」と答えた。  カレワ、ハイ、ト/コタエタ  無音0.94秒・全体3.27秒
-//   括弧を外すと            カレワ/ハイト/コタエタ     無音0秒・全体1.92秒
-//
-// ただし括弧を外すと、隣り合う語がつながって読みが変わることがある。文字の並びからは
-// 判別できない（実測: 「彼は「ええ」と言った」を外すと助詞の「は」が吸収されて
-// カレ/ハエエト になる。「ABC（株）」はカブシキガイシャがカブになる。
-// 「9月1日（月）」はゲツヨオビがツイタチビになる）。
-// そこで**エンジン自身に両方の読みを尋ね、音素列と語の切れ目が変わらないときだけ外す**。
-// 間（pause_mora）と句の結合は比較に含めない。それを減らすことが目的だから。
-// audio_query は実測13ミリ秒で、合成に比べて無視できる。
-const OFFSCREEN_BRACKET_RE = /[「」『』（）()｢｣〈〉《》【】〔〕]/g;
-// 閉じと開きが隣り合う所（「はい」「いいえ」）は、外すと2つの引用が地続きになる。
-// 音素列は変わらないためエンジンには区別できないので、読点1つを残す。
-const OFFSCREEN_BRACKET_JUNCTION_RE = /[」』）)｣〉》】〕]\s*[「『（(｢〈《【〔]/g;
+// 音素が一致しても、開き括弧まで消すと本文と補足が一語につながる。
+// 閉じ括弧の後の助詞は直前の句へ戻し、補足や引用の始まりには読点を残す。
+const OFFSCREEN_OPEN_BRACKET = /[「『（(｢〈《【〔［\[｛{]/;
+const OFFSCREEN_BRACKET_RE = /[「」『』（）()｢｣〈〉《》【】〔〕［］\[\]｛｝{}]/g;
+const OFFSCREEN_PAUSE_MARK = /[、。，．,.!?！？：:；;…\r\n]/;
 
-/**
- * 括弧を外した読み上げ用の候補を作る。外すものが無ければ null。
- * @param {string} text
- * @returns {string|null}
- */
 function bracketFreeCandidate(text) {
-    if (!OFFSCREEN_BRACKET_RE.test(text)) {
-        OFFSCREEN_BRACKET_RE.lastIndex = 0;
-        return null;
+    let candidate = "";
+    let start = 0;
+    let opening = false;
+    for (const match of text.matchAll(OFFSCREEN_BRACKET_RE)) {
+        const part = text.slice(start, match.index);
+        // 隣接・入れ子の括弧はまとめ、空括弧や文頭・句読点の隣には間を足さない。
+        if (!start || !/^[ \t　]*$/.test(part)) {
+            candidate = appendBracketPart(candidate, part, opening);
+        }
+        opening = OFFSCREEN_OPEN_BRACKET.test(match[0]);
+        start = match.index + 1;
     }
-    OFFSCREEN_BRACKET_RE.lastIndex = 0;
-    const candidate = text
-        .replace(OFFSCREEN_BRACKET_JUNCTION_RE, "、")
-        .replace(OFFSCREEN_BRACKET_RE, "");
-    return candidate && candidate !== text ? candidate : null;
+    if (!start) return null;
+    return appendBracketPart(candidate, text.slice(start), opening) || null;
+}
+
+function appendBracketPart(left, right, opening) {
+    if (!opening) return left + right;
+    let end = left.length;
+    while (end && /[ \t　]/.test(left[end - 1])) end--;
+    left = left.slice(0, end);
+    right = right.replace(/^[ \t　]+/, "");
+    if (!left || !right || OFFSCREEN_PAUSE_MARK.test(left.at(-1)) || OFFSCREEN_PAUSE_MARK.test(right[0])) {
+        return left + right;
+    }
+    return left + "、" + right;
 }
 
 /**
@@ -1250,7 +1413,7 @@ async function requestAudioQuery(text, speaker, signal = null) {
         signal.addEventListener("abort", abortFromRequest, { once: true });
         const timer = setTimeout(() => { timedOut = true; controller.abort(); }, VOICEVOX_FETCH_TIMEOUT_MS);
         try {
-            queryResponse = await fetch(queryUrl, { method: "POST", signal: controller.signal });
+            queryResponse = await fetch(queryUrl, { redirect: "error", credentials: "omit", cache: "no-store", method: "POST", signal: controller.signal });
             if (!queryResponse.ok) throw voicevoxHttpError(queryResponse.status);
             return await parseAudioQueryResponse(queryResponse);
         } catch (error) {
@@ -1272,7 +1435,7 @@ async function requestAudioQuery(text, speaker, signal = null) {
 }
 
 /**
- * 読みが変わらない場合だけ括弧の間を除き、先読み・合成で共有するクエリを用意する。
+ * 読みが変わらない場合だけ閉じ括弧の間を除き、先読み・合成で共有するクエリを用意する。
  * 制限時間つきの fetch（fetchWithTimeout）は constants.js で定義している。
  * @returns {Promise<object>}
  */
@@ -1281,7 +1444,9 @@ async function prepareVoiceQuery(text, settings, signal = null) {
     // speaker はURLに載るため数値に正規化する（不正値が紛れてもURLを壊さない）
     const speaker = Number(speakerId);
 
+    const generation = synthesisGeneration;
     let queryJson = await requestAudioQuery(text, speaker, signal);
+    if (generation !== synthesisGeneration) return queryJson;
     queryJson = await preferBracketFreeQuery(text, speaker, queryJson, signal);
 
     queryJson.prePhonemeLength = 0.1 * speedScale;
@@ -1296,9 +1461,9 @@ async function prepareVoiceQuery(text, settings, signal = null) {
 
 /**
  * 検証済みのクエリを合成する。先読み済みなら同じクエリを再取得しない。
- * @returns {Promise<{url: string, durationSec: number}>}
+ * @returns {Promise<{url: string, durationSec: number, blob: Blob}>}
  */
-async function generateVoiceBlob(text, settings, preparedQuery = null) {
+async function generateVoiceBlob(text, settings, preparedQuery = null, preparedDurationSec = null) {
     const queryJson = preparedQuery || await prepareVoiceQuery(text, settings);
     const speaker = Number(settings.speakerId);
 
@@ -1313,7 +1478,8 @@ async function generateVoiceBlob(text, settings, preparedQuery = null) {
     const audioBlob = await readBlobResponseWithLimit(synthResponse);
     return {
         url: URL.createObjectURL(audioBlob),
-        durationSec: estimateQueryDurationSec(queryJson, settings.speedScale)
+        blob: audioBlob,
+        durationSec: preparedDurationSec ?? estimateQueryDurationSec(queryJson, settings.speedScale)
     };
 }
 
@@ -1350,6 +1516,7 @@ async function processPlayback(continuePlayback = false) {
             } else {
                 // 再生済み音声を先頭から二重に再生しない。途中復旧は安全性未検証。
                 textQueue = [];
+                repeatWavs.clear();
                 for (const ready of audioQueue) if (ready.url) URL.revokeObjectURL(ready.url);
                 audioQueue = [];
                 console.error("Offscreen: ストリーミング再生失敗:", error);
@@ -1505,6 +1672,7 @@ async function stopAll() {
     }
 
     textQueue = [];
+    repeatWavs.clear();
     audioQueue.forEach(item => { if (item.url) URL.revokeObjectURL(item.url); });
     audioQueue = [];
 
@@ -1526,6 +1694,9 @@ function notifyBackground(type, payload = {}) {
     // 拒否は無視する（放置すると未処理の Promise 拒否でコンソールが埋まる）。
     const message = { type, target: 'background', ...payload };
     if (type.startsWith("PLAYBACK_")) message.requestId = playbackRequestId;
-    if (type === "PLAYBACK_ENDED" || payload.terminal === true) playbackRequestId = undefined;
+    if (type === "PLAYBACK_ENDED" || payload.terminal === true) {
+        playbackRequestId = undefined;
+        repeatWavs.clear();
+    }
     chrome.runtime.sendMessage(message).catch(() => {});
 }

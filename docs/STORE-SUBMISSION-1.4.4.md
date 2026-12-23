@@ -1,3 +1,5 @@
+> 過去版の記録です。現行の申告・掲載・検証には [1.4.7 提出案](CHROME_WEB_STORE_DASHBOARD_INFO.md) を使用してください。
+
 # Chrome ウェブストア提出手順（v1.2.1 → v1.4.4）
 
 2026-11-23 に確認した [ストア公開版](https://chromewebstore.google.com/detail/web-reader-for-voicevox/ilcfondcjhaalpcghnhcejioopcbhhla) は **v1.2.1**。今回の提出は5世代分（v1.3.0 / v1.3.1 / v1.4.0 / v1.4.3 / v1.4.4）

@@ -230,20 +230,24 @@ content.parts.reading = {
     },
 
     // 音声再生リクエスト
-    speakText(text) {
+    speakText(text, regionId) {
         if (!text) return;
 
         const cleanText = this.cleanMessage(text);
-        if (!cleanText) return;
+        if (!cleanText) {
+            if (regionId != null) this.sendPlaybackPageEvent("CANCEL_REGION");
+            return;
+        }
 
         const revision = this.playbackRevision;
         try {
             chrome.runtime.sendMessage({
                 type: "GENERATE_VOICE",
+                ...(regionId != null && { regionId }),
                 text: cleanText
             }, (response) => {
                 const lastError = chrome.runtime.lastError;
-                if (!this.active || this.playbackRevision !== revision || response?.reported) return;
+                if (!this.active || this.playbackRevision !== revision || response?.reported || response?.cancelled) return;
                 if (lastError || !response?.success) {
                     const reason = lastError?.message || response?.error || "応答なし";
                     console.error("Web Reader for VOICEVOX: 依頼失敗:", reason);

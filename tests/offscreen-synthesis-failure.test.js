@@ -28,6 +28,7 @@ class MockAudio {
 const chrome = {
     runtime: {
         id: 'ext-id',
+        getURL(file) { return `chrome-extension://ext-id/${file}`; },
         onMessage: { addListener(fn) { listener = fn; } },
         sendMessage(message) { notifications.push(message); return Promise.resolve(); }
     }
@@ -60,6 +61,10 @@ const context = vm.createContext({
         return { accent_phrases: [] };
     },
     readBlobResponseWithLimit: async () => ({}),
+    document: {
+        createElement() { return { remove() {} }; },
+        head: { appendChild(script) { script.onload(); } }
+    },
     createOcrWorkerPool: () => ({ get: async () => ({}), terminate() {} }),
     createPrimaryOcrProgressTracker: () => ({ reset() {}, update: () => null }),
     recognizeWithOrientation: async () => ocrResult,
@@ -94,6 +99,7 @@ const settings = { speakerId: 1, speedScale: 1, pitchScale: 0, intonationScale: 
         await wait(80);
         const errors = notifications.filter((m) => m.type === 'PLAYBACK_ERROR');
         assert.equal(errors.length, 1, `合成失敗の通知は1回だけ（実際: ${errors.length}）`);
+        assert.equal(errors[0].terminal, true, 'キューも音声も残らない失敗は再生を終了する');
         assert.equal(synthesisAttempts, 1, '最初の失敗で残りの文の合成をやめる');
     }
 
@@ -115,6 +121,8 @@ const settings = { speakerId: 1, speedScale: 1, pitchScale: 0, intonationScale: 
         const types = notifications.map((m) => m.type);
         assert.ok(types.includes('PLAYBACK_STARTED'), '1文目の再生は始まる');
         assert.equal(types.filter((t) => t === 'PLAYBACK_ERROR').length, 1, 'エラー通知は1回');
+        assert.equal(notifications.find((m) => m.type === 'PLAYBACK_ERROR').terminal, false,
+            '先行音声の終了までは停止操作を維持する');
         assert.equal(synthesisAttempts, 2, '到達不能の失敗以降は合成しない');
         assert.ok(types.includes('PLAYBACK_ENDED'), '再生中の音声が終われば PLAYBACK_ENDED が飛び、アイコンが待機へ戻る');
     }

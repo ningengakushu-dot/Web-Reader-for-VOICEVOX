@@ -134,7 +134,8 @@ content.parts.notice = {
                 <h4 class="notice-title">Web Reader for VOICEVOX</h4>
             </div>
             <div class="notice-body">
-                【新機能・変更点のお知らせ】<br>
+                【読み上げと画面取得について】<br>
+                初回利用前に設定画面でご確認ください。画像やPDFでは表示中のタブ全体を撮影し、文字を端末内で認識します。読み上げる文はこのPCのVOICEVOXに渡します。<br><br>
                 ・画像やPDFの文字認識（OCR）読み上げ対応（β版）<br>
                 ・アイコンの位置移動＆自動保存<br>
                 ・アイコン右クリックの動作をOCR起動に変更（※オプションから「設定を開く」に変更可能）<br>

@@ -22,6 +22,7 @@ const sessionData = {};
 const localData = {};
 const local = {
     get(keys, callback) {
+        if (keys === 'readerConsentVersion') return Promise.resolve({ readerConsentVersion: 1 });
         const result = Array.isArray(keys)
             ? Object.fromEntries(keys.map((k) => [k, localData[k]]))
             : { ...keys, ...localData };
@@ -184,7 +185,7 @@ const send = (message, sender) => new Promise((resolve) => {
         await send({ type: 'GENERATE_VOICE', text: '選択テキスト。' }, { tab: { id: 9 } });
         await settle();
         offscreenMessages.length = 0;
-        tabMessages.length = 0;
+        // キャンセル時点で進捗表示を消す。古い完了通知からは UI を変更しない。
         await send({ type: 'OCR_COMPLETE', target: 'background', tabId: 9,
             requestId: third.requestId, text: '遅れて届いた結果' }, offscreenSender);
         await settle();
@@ -193,11 +194,92 @@ const send = (message, sender) => new Promise((resolve) => {
         assert.ok(tabMessages.some((m) => m.tabId === 9 && m.message.type === 'OCR_STATUS'
             && m.message.status === 'done'), '取り残された「文字認識中」表示は片付ける');
 
-        // 通し番号の無い完了（SW休止で照合できない場合の互換）は従来どおり受け付ける
+        // 照合できない番号なし完了は読み上げない。
         offscreenMessages.length = 0;
         await send({ type: 'OCR_COMPLETE', target: 'background', tabId: 9, text: '番号なし' }, offscreenSender);
         await settle();
-        assert.ok(offscreenMessages.some((m) => m.type === 'ENQUEUE_TEXTS'));
+        assert.ok(!offscreenMessages.some((m) => m.type === 'ENQUEUE_TEXTS'));
+    }
+
+    // 停止を撮影中に受けた要求は、遅れて撮影が終わっても認識に進まない。
+    {
+        const capture = chrome.tabs.captureVisibleTab;
+        let releaseCapture;
+        let captureEntered;
+        const entered = new Promise(resolve => { captureEntered = resolve; });
+        chrome.tabs.captureVisibleTab = () => new Promise(resolve => {
+            releaseCapture = resolve;
+            captureEntered();
+        });
+        const region = { rect: { x: 0, y: 0, width: 100, height: 50 }, viewportWidth: 1000 };
+        offscreenMessages.length = 0;
+        const started = send({ type: 'CAPTURE_OCR_REGION', ...region }, { tab: captureTab, frameId: 0 });
+        await entered;
+        await send({ type: 'STOP_ALL' }, { tab: captureTab });
+        releaseCapture('data:image/png;base64,AA==');
+        const response = await started;
+        assert.equal(response.cancelled, true);
+        assert.ok(!offscreenMessages.some(m => m.type === 'OCR_RECOGNIZE'));
+        chrome.tabs.captureVisibleTab = capture;
+    }
+
+    // SWの再起動をまたいでも、実行中の番号だけを再生できる。
+    {
+        const region = { rect: { x: 0, y: 0, width: 100, height: 50 }, viewportWidth: 1000 };
+        const captureOcr = async () => {
+            offscreenMessages.length = 0;
+            await send({ type: 'CAPTURE_OCR_REGION', ...region }, { tab: captureTab, frameId: 0 });
+            return offscreenMessages.find(m => m.type === 'OCR_RECOGNIZE').requestId;
+        };
+        const complete = id => send({ type: 'OCR_COMPLETE', target: 'background', tabId: captureTab.id,
+            requestId: id, text: '遅れて届いた図のラベル' }, offscreenSender);
+        for (const event of ['navigate', 'close', 'another-tab']) {
+            const stale = await captureOcr();
+            if (event === 'navigate') onUpdated(captureTab.id, { status: 'loading', url: 'https://example.org/' });
+            if (event === 'close') onRemoved(captureTab.id);
+            if (event === 'another-tab') {
+                await send({ type: 'GENERATE_VOICE', text: '別タブの新しい文' }, { tab: { id: 88 } });
+                assert.ok(offscreenMessages.some(m => m.type === 'ENQUEUE_TEXTS'));
+            }
+            await settle();
+            offscreenMessages.length = 0;
+            await complete(stale);
+            await settle();
+            assert.ok(!offscreenMessages.some(m => ['STOP_AUDIO', 'ENQUEUE_TEXTS'].includes(m.type)), event);
+        }
+        const pending = await captureOcr();
+        const remove = session.remove;
+        let release, entered;
+        const blocked = new Promise(resolve => { entered = resolve; });
+        session.remove = key => {
+            if (key !== 'pendingRegionOcr') return remove(key);
+            return new Promise(resolve => { release = () => resolve(remove(key)); entered(); });
+        };
+        offscreenMessages.length = 0;
+        const completion = complete(pending);
+        await blocked;
+        const replacement = send({ type: 'GENERATE_VOICE', text: '新しい操作' }, { tab: { id: 81 } });
+        release();
+        session.remove = remove;
+        await Promise.all([replacement, completion]);
+        await settle();
+        assert.deepEqual(offscreenMessages.filter(m => m.type === 'ENQUEUE_TEXTS').map(m => m.texts.join('')),
+            ['新しい操作'], 'session cleanup must not reorder a later user action');
+        const stopped = await captureOcr();
+        await send({ type: 'STOP_ALL' }, { tab: captureTab });
+        vm.runInNewContext(source, { ...context });
+        await complete(stopped);
+        await settle();
+        assert.ok(!offscreenMessages.some(m => m.type === 'ENQUEUE_TEXTS'));
+
+        const current = await captureOcr();
+        vm.runInNewContext(source, { ...context });
+        await complete(current);
+        await settle();
+        assert.equal(offscreenMessages.filter(m => m.type === 'ENQUEUE_TEXTS').length, 1);
+        await complete(current);
+        await settle();
+        assert.equal(offscreenMessages.filter(m => m.type === 'ENQUEUE_TEXTS').length, 1);
     }
 
     // --- 長文の二次分割（詳細は tests/speech-text.test.js） ---

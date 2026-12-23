@@ -896,7 +896,7 @@ function pruneOcrConsensusInsertions(baseBlocks, otherBlocksList, options = {}) 
             // 確信度を付けることがあり、上限95では「ら」「ぬ」等の余剰が残っていた。
             // 実測（2026-08-17、33入力）: 123→121（改善2・悪化0）。
             if (anchored < OCR_PRUNE_INSERTION_STRONG_ANCHORS && confidence >= maxConfidence) return;
-            removals.push({ entry, index });
+            removals.push(entry);
         });
     } catch (error) {
         // 整列・走査の失敗で認識結果を壊さない（安全側＝無変更）。
@@ -907,18 +907,14 @@ function pruneOcrConsensusInsertions(baseBlocks, otherBlocksList, options = {}) 
 
     const removedSymbols = new Set();
     const touchedWords = new Set();
-    for (const removal of removals) {
-        removedSymbols.add(removal.entry.symbol);
-        touchedWords.add(removal.entry.word);
+    for (const { symbol, word } of removals) {
+        removedSymbols.add(symbol);
+        touchedWords.add(word);
     }
     for (const word of touchedWords) {
         word.symbols = (word.symbols || []).filter((symbol) => !removedSymbols.has(symbol));
     }
     rebuildOcrWordTexts(touchedWords);
-    // 削除した文字と base 内の位置を残す（既定では表示されない verbose レベル）。
-    console.debug("OCR: 一致により余剰文字を削除:", removals.slice(0, 20)
-        .map((removal) => `${removal.entry.symbol.text}@${removal.index}`).join(" "),
-    removals.length > 20 ? `ほか${removals.length - 20}件` : "");
     return removals.length;
 }
 

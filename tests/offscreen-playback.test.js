@@ -101,7 +101,8 @@ const wait = () => new Promise((resolve) => setTimeout(resolve, 30));
     let response = await enqueue('error case');
     assert.strictEqual(response.success, true);
     await wait();
-    assert.ok(notifications.some((m) => m.type === 'PLAYBACK_ERROR'));
+    assert.equal(notifications.find((m) => m.type === 'PLAYBACK_ERROR')?.terminal, true,
+        '最後の音声の再生失敗は終了として扱う');
     assert.ok(!notifications.some((m) => m.type === 'PLAYBACK_ENDED'),
         'audio errors must not be immediately overwritten by PLAYBACK_ENDED');
 

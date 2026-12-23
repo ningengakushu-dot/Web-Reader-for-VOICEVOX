@@ -17,6 +17,18 @@
         </header>
 
         <main>
+            <section class="settings-group" id="reader-privacy" aria-labelledby="privacy-heading">
+                <h2 class="group-title" id="privacy-heading">読み上げと画面の取り扱い</h2>
+                <div id="consent-explanation">
+                    <p>選択した文字や範囲内の文章、文字認識（OCR）の結果を、このパソコンの VOICEVOX（127.0.0.1:50021）に渡して読み上げます。</p>
+                    <p>画像を含む範囲の認識では、タブの URL を照合し、選んだ範囲の外も含めて表示中のタブ全体を撮影します。PDF などでは範囲選択の前に撮影します。個人情報が映る場合があります。</p>
+                    <p>認識はブラウザ内で行い、文章や画像を外部サーバーに送りません。別タブ用の画像は受け取り時に削除し、未読の場合は次の撮影やブラウザ終了まで残ることがあります。設定やアイコンは端末内に保存します。同意前も、接続確認や声の一覧取得のため、このパソコンの VOICEVOX に問い合わせます。</p>
+                </div>
+                <button type="button" id="reader-accept" hidden>同意して読み上げを有効にする</button>
+                <button type="button" id="reader-decline" class="link-btn" hidden>同意しない</button>
+                <button type="button" id="reader-revoke" class="link-btn" hidden>同意を取り消して停止する</button>
+                <p id="reader-status" role="status"></p>
+            </section>
 
             <section class="settings-group">
                 <h2 class="group-title">VOICEVOX 音声設定</h2>
@@ -164,7 +176,8 @@
 
         <footer>
             <p>キーボードショートカット（既定: 読み上げ Alt+Shift+U / 画面OCR読み上げ Alt+Shift+O）は <code>chrome://extensions/shortcuts</code> で確認・変更できます。</p>
-            <p>Web Reader for VOICEVOX v1.4.4</p>
+            <p><a href="https://github.com/ningengakushu-dot/Web-Reader-for-VOICEVOX/blob/main/docs/PRIVACY.md" target="_blank" rel="noopener noreferrer">プライバシーポリシー</a></p>
+            <p>Web Reader for VOICEVOX v1.4.7</p>
         </footer>
     </div>
     <script src="constants.js"></script>

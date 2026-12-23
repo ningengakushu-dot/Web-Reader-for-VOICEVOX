@@ -22,6 +22,7 @@
 
     function validateRect(request) {
         return isRectWithinBounds(request?.rect)
+            && globalThis.VVRadioValidation.isMixedRegionValid(request.mixed, request.rect)
             && isNumberInRange(request.viewportWidth, 1, 100000);
     }
 
@@ -87,6 +88,24 @@
             return { ok: true, request };
         }
 
+        if (request.type === "SET_READER_CONSENT") {
+            return isExtensionPage(sender, "options.html") && typeof request.allowed === "boolean"
+                ? { ok: true, request } : { ok: false, error: "設定画面で操作してください" };
+        }
+        if (request.type === "TAKE_CAPTURE") {
+            return isExtensionPage(sender, "capture.html") && typeof request.captureId === "string"
+                && request.captureId.length > 0 && request.captureId.length <= 80
+                && sender.url === chrome.runtime.getURL("capture.html?cid=" + request.captureId)
+                ? { ok: true, request } : { ok: false, error: "キャプチャ画面を確認できません" };
+        }
+        const regionControl = request.type === "BEGIN_REGION" || request.type === "CANCEL_REGION";
+        if (regionControl || request.regionId != null) {
+            if (!isTabSender(sender) || sender.frameId !== 0 ||
+                (request.regionId != null && !Number.isSafeInteger(request.regionId))) {
+                return { ok: false, error: "選択元を確認できません" };
+            }
+            if (regionControl) return { ok: true, request };
+        }
         const allowed = new Set([
             "CLAIM_UPDATE_NOTICE", "SHORTCUT_PRESSED", "OPEN_OPTIONS", "CHECK_CONNECTION",
             "GET_SPEAKERS", "GET_SPEAKER_ICON", "GENERATE_VOICE", "STOP_ALL", "PLAYBACK_PAGE_HIDDEN", "PLAYBACK_PAGE_READY",

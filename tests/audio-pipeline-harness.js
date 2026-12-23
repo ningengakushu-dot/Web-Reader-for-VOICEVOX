@@ -79,7 +79,7 @@ function createAudioPipeline({ rows, sourceRef = null }) {
         async readBlobResponseWithLimit(response) {
             const { row, query } = response;
             const durationSec = row.query ? row.audioSec : 0.2 + (row.audioSec - 0.2) / query.speedScale;
-            return { row, durationSec };
+            return { row, durationSec, size: row.wavBytes ?? 100000 };
         }
     });
     for (const file of ['offscreen-entry.js', 'offscreen-audio.js']) {
