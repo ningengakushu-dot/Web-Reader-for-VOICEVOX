@@ -26,6 +26,7 @@ content.parts.reading = {
 
     // キー割り当てと解除はChromeに任せる。固定キーをページ側で横取りしない。
     requestToggleReading() {
+        this.pendingPauseNotice = null;
         if (!this.active) return;
         if (this.isPlaying) {
             this.stopAll();
@@ -176,6 +177,7 @@ content.parts.reading = {
 
     // 音声再生リクエスト
     speakText(text) {
+        this.pendingPauseNotice = null;
         if (!text) return;
 
         const cleanText = this.cleanMessage(text);
