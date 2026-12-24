@@ -135,6 +135,11 @@ try {
     await page.locator('#vvradio-host').waitFor({ state: 'attached', timeout: 5000 });
     const tabId = await worker.evaluate(async () =>
         (await chrome.tabs.query({})).find(tab => tab.url?.endsWith('/probe-page')).id);
+    // CDP のページ内キー入力は Chrome の拡張機能コマンドを発火しない。
+    // コマンド登録は selection-reading.test.js で確認し、ここでは受信後の処理を実行する。
+    const shortcut = () => worker.evaluate(id => {
+        void handleShortcutRequest(id, "commands.onCommand");
+    }, tabId);
     const indicator = () => worker.evaluate(async tabId => {
         const [frame] = await chrome.scripting.executeScript({
             target: { tabId },
@@ -189,7 +194,7 @@ try {
         assert.equal(preparing, true);
         assert.equal(reading, false);
         if (action === 'icon') await clickIndicator();
-        else await page.keyboard.press('Alt+Shift+u');
+        else await shortcut();
         await waitFor(() => closed === index + 1, `${action} must close the open stream`);
         await waitFor(async () => (await events()).filter(type => type === 'PLAYBACK_STOPPED').length === index + 1,
             `${action} must finish stopping`);
@@ -251,7 +256,7 @@ try {
             getSelection().addRange(range);
         });
         assert.equal(await page.frameLocator('#late-frame').locator('#sample').evaluate(() => document.hasFocus()), true);
-        await page.keyboard.press('Alt+Shift+u');
+        await shortcut();
         await waitFor(() => closed === closeCount + 1, 'shortcut must close the original stream');
         const counts = {
             stop: (await events()).filter(type => type === 'STOP_ALL').length,
@@ -548,16 +553,16 @@ try {
         assert.equal(closed, closeCount);
         assert.equal(started, startCount + 1);
         await delayStop();
-        await page.keyboard.press('Alt+Shift+u');
+        await shortcut();
         await page.locator('#race-frame').evaluate(frame => { frame.remove(); window.focus(); });
-        await page.keyboard.press('Alt+Shift+u');
-        await page.keyboard.press('Alt+Shift+u');
+        await shortcut();
+        await shortcut();
         await waitFor(() => worker.evaluate(() => typeof globalThis.rejectStop === 'function'), 'first shortcut must stop');
         await worker.evaluate(() => { rejectStop(); delete globalThis.rejectStop; });
         await waitFor(async () => !(await indicator()).stopping, 'failure should settle');
         assert.equal(closed, closeCount);
         assert.equal(started, startCount + 1);
-        await page.keyboard.press('Alt+Shift+u');
+        await shortcut();
         await waitFor(() => closed === closeCount + 1, 'top-frame retry must stop after iframe removal');
         await waitFor(() => worker.evaluate(() => pendingVoiceStops.size === 0), 'stop queue must drain');
     };
@@ -726,7 +731,7 @@ try {
         assert.equal(displayedError.changes, 0);
         normalStatus = 200;
         await select();
-        await page.keyboard.press('Alt+Shift+u');
+        await shortcut();
         await waitFor(() => normal === pageStart + 4, 'the first shortcut after failure should retry synthesis');
         await waitFor(async () => (await indicator()).reading, 'page retry should start playback');
         await waitFor(() => worker.evaluate(async () => !(await getPlaybackOwner())), 'page retry should finish');
