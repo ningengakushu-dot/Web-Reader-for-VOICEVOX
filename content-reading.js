@@ -24,38 +24,9 @@ content.parts.reading = {
         return window.getSelection().toString().trim();
     },
 
-    setupKeyboardShortcutFallback() {
-        this.keyboardShortcutListener = (event) => {
-            if (!this.active || event.repeat || !event.isTrusted) return;
-            if (!this.isShortcutEvent(event)) return;
-            if (!this.shouldHandleToggleReading()) return;
-
-            // Chrome commands が未割当/競合していて background に届かない場合の保険。
-            // content 側では実行せず background に集約し、commands 経路との二重処理を防ぐ。
-            try {
-                if (!chrome.runtime?.id) return;
-                event.preventDefault();
-                event.stopPropagation();
-                chrome.runtime.sendMessage({ type: "SHORTCUT_PRESSED" }, () => { void chrome.runtime.lastError; });
-            } catch (error) {
-                // 更新・再読み込み直後の古いcontent scriptでは何もしない。
-            }
-        };
-        // 更新前の 1.2.1 が document に残した無名リスナーは別の実行環境から解除できない。
-        // 対象のショートカットだけを先に受け、無効化済みの API 呼び出しを防ぐ。
-        window.addEventListener("keydown", this.keyboardShortcutListener, true);
-    },
-
-    isShortcutEvent(event) {
-        const key = (event.key || "").toLowerCase();
-        return event.altKey
-            && event.shiftKey
-            && !event.ctrlKey
-            && !event.metaKey
-            && (event.code === "KeyU" || key === "u");
-    },
-
+    // キー割り当てと解除はChromeに任せる。固定キーをページ側で横取りしない。
     requestToggleReading() {
+        this.pendingPauseNotice = null;
         if (!this.active) return;
         const revision = this.playbackRevision;
         try {
@@ -232,6 +203,7 @@ content.parts.reading = {
 
     // 音声再生リクエスト
     speakText(text, regionId) {
+        this.pendingPauseNotice = null;
         if (!text) return;
 
         const cleanText = this.cleanMessage(text);

@@ -91,6 +91,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             enqueue();
             break;
         }
+        case 'TOGGLE_PAUSE_AUDIO':
+            togglePlaybackPause().then(paused => sendResponse({ success: true, paused }))
+                .catch(() => sendResponse({ success: false, error: "再生中の音声がありません" }));
+            return true;
         case 'STOP_AUDIO':
             stopAll().then(() => sendResponse({ success: true }))
                 .catch(error => sendResponse({ success: false, error: safeErrorMessage(error) }));
@@ -510,6 +514,7 @@ function scheduleOcrWorkerIdleRelease(workers) {
         const previousReadError = { failed: false, reason: undefined };
         let source = null;
         let startTimer = null;
+        let pausePlaybackTimeout = null;
         const abortError = () => new Error("ストリーミング再生が中断されました");
         const ensureActive = () => { if (stopped || controller.signal.aborted) throw abortError(); };
         const stop = () => {
@@ -644,18 +649,34 @@ function scheduleOcrWorkerIdleRelease(workers) {
                             abortListener = () => reject(abortError());
                             controller.signal.addEventListener("abort", abortListener, { once: true });
                             if (controller.signal.aborted) abortListener();
-                            timer = setTimeout(() => {
+                            const expire = () => {
                                 const error = new Error(overallDeadlineFirst
                                     ? "ストリーミング全体の時間上限を超えました"
                                     : "VOICEVOXストリームの受信タイムアウト");
                                 if (!overallDeadlineFirst) error.streamIdleTimeout = true;
                                 reject(error);
                                 if (abortOnTimeout) controller.abort();
-                            }, effectiveTimeout);
+                            };
+                            timer = setTimeout(expire, effectiveTimeout);
+                            if (promise === finished) {
+                                // WAVを全量受信した後だけ、利用者が一時停止した時間を除外する。
+                                let budget = effectiveTimeout;
+                                let startedAt = monotonicNow();
+                                pausePlaybackTimeout = paused => {
+                                    if (paused) {
+                                        clearTimeout(timer);
+                                        budget -= monotonicNow() - startedAt;
+                                    } else {
+                                        startedAt = monotonicNow();
+                                        timer = setTimeout(expire, Math.max(0, budget));
+                                    }
+                                };
+                            }
                         })
                     ]);
                 } finally {
                     clearTimeout(timer);
+                    if (promise === finished) pausePlaybackTimeout = null;
                     if (abortListener) controller.signal.removeEventListener("abort", abortListener);
                 }
             }
@@ -873,6 +894,14 @@ function scheduleOcrWorkerIdleRelease(workers) {
         }
         return {
             run, stop,
+            async togglePause() {
+                if (stopped || playbackState !== "started" || !source) throw new Error("再生中ではありません");
+                const pause = context.state === "running";
+                await (pause ? context.suspend() : context.resume());
+                ensureActive();
+                pausePlaybackTimeout?.(pause);
+                return pause;
+            },
             get started() {
                 return playbackState === "started" || (playbackState === "scheduled"
                     && context !== null && context.currentTime >= firstScheduledAt);
@@ -1486,6 +1515,28 @@ async function generateVoiceBlob(text, settings, preparedQuery = null, preparedD
 /**
  * 再生待ちキューを処理する
  */
+let playbackPaused = false;
+let playAttempt = 0;
+
+async function togglePlaybackPause() {
+    if (currentStreamingPlayer) {
+        return currentStreamingPlayer.togglePause();
+    }
+    const audio = currentAudio;
+    if (!audio || audio.ended) throw new Error("再生中ではありません");
+    if (playbackPaused) {
+        await audio.play();
+        if (audio !== currentAudio) throw new Error("再生対象が変わりました");
+        playbackPaused = false;
+    } else {
+        // pause() が未完了の play() を AbortError にしても、音声とキューを破棄しない。
+        playAttempt++;
+        audio.pause();
+        playbackPaused = true;
+    }
+    return playbackPaused;
+}
+
 async function processPlayback(continuePlayback = false) {
     if (isPlaying || audioQueue.length === 0) return;
     if (audioQueue[0].streaming) {
@@ -1572,6 +1623,7 @@ async function processPlayback(continuePlayback = false) {
     // processSynthesis 側の上限判定により、それより先の文はテキストのまま待機する。
     processSynthesis();
     const audio = new Audio(current.url);
+    playbackPaused = false;
     currentAudio = audio;
     currentAudioUrl = current.url;
 
@@ -1619,14 +1671,18 @@ async function processPlayback(continuePlayback = false) {
         reportPlaybackError(errorInfo, e);
     };
 
+    const attempt = ++playAttempt;
     try {
         await audio.play();
     } catch (err) {
+        if (attempt !== playAttempt) return;
         reportPlaybackError(safeErrorMessage(err), err);
     }
 }
 
 async function stopAll() {
+    playbackPaused = false;
+    playAttempt++;
     // 停止結果は STOP_AUDIO の応答だけで返す。SW が対象要求へ結果を通知する。
     playbackRequestId = undefined;
     // in-flight の合成を無効化（完了しても破棄させる）

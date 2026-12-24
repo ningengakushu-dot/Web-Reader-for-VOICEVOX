@@ -588,6 +588,28 @@ async function generateVoiceBlob(text, settings, preparedQuery = null, preparedD
 /**
  * 再生待ちキューを処理する
  */
+let playbackPaused = false;
+let playAttempt = 0;
+
+async function togglePlaybackPause() {
+    if (currentStreamingPlayer) {
+        return currentStreamingPlayer.togglePause();
+    }
+    const audio = currentAudio;
+    if (!audio || audio.ended) throw new Error("再生中ではありません");
+    if (playbackPaused) {
+        await audio.play();
+        if (audio !== currentAudio) throw new Error("再生対象が変わりました");
+        playbackPaused = false;
+    } else {
+        // pause() が未完了の play() を AbortError にしても、音声とキューを破棄しない。
+        playAttempt++;
+        audio.pause();
+        playbackPaused = true;
+    }
+    return playbackPaused;
+}
+
 async function processPlayback(continuePlayback = false) {
     if (isPlaying || audioQueue.length === 0) return;
     if (audioQueue[0].streaming) {
@@ -674,6 +696,7 @@ async function processPlayback(continuePlayback = false) {
     // processSynthesis 側の上限判定により、それより先の文はテキストのまま待機する。
     processSynthesis();
     const audio = new Audio(current.url);
+    playbackPaused = false;
     currentAudio = audio;
     currentAudioUrl = current.url;
 
@@ -721,14 +744,18 @@ async function processPlayback(continuePlayback = false) {
         reportPlaybackError(errorInfo, e);
     };
 
+    const attempt = ++playAttempt;
     try {
         await audio.play();
     } catch (err) {
+        if (attempt !== playAttempt) return;
         reportPlaybackError(safeErrorMessage(err), err);
     }
 }
 
 async function stopAll() {
+    playbackPaused = false;
+    playAttempt++;
     // 停止結果は STOP_AUDIO の応答だけで返す。SW が対象要求へ結果を通知する。
     playbackRequestId = undefined;
     // in-flight の合成を無効化（完了しても破棄させる）

@@ -14,7 +14,8 @@ const source = fs.readFileSync(path.join(root, 'options.js'), 'utf8');
 const ELEMENT_IDS = [
     'reader-toggle', 'reader-status',
     'speaker-select', 'save-btn', 'reset-btn', 'status-msg', 'loader', 'synthesisMode-select',
-    'iconRightClick-select', 'iconStyle-select', 'iconStyle-preview', 'iconStyle-hint-character',
+    'iconLeftClick-select', 'edit-shortcuts', 'reading-key', 'capture-key',
+    'iconRightClick-select', 'icon-styles', 'dot-palette', 'dot-color', 'dot-presets', 'iconStyle-preview', 'iconStyle-hint-character',
     'customIcon-row', 'customIcon-file', 'customIcon-clear',
     'speed-slider', 'speed-value', 'pitch-slider', 'pitch-value', 'intonation-slider',
     'intonation-value', 'volume-slider', 'volume-value', 'pause-slider', 'pause-value',
@@ -71,6 +72,9 @@ class MockElement {
 function openOptionsPage() {
     const page = { engineUp: false, stored: {} };
     const elements = Object.fromEntries(ELEMENT_IDS.map((id) => [id, new MockElement(id)]));
+    const styleChoices = ['dot', 'app', 'character', 'custom'].map(value => ({ value, checked: false }));
+    elements['icon-styles'].elements = styleChoices;
+    elements['icon-styles'].querySelector = () => styleChoices.find(choice => choice.checked);
     for (const id of ['speed-slider', 'pitch-slider', 'intonation-slider', 'volume-slider', 'pause-slider']) {
         Object.assign(elements[id], { min: '0', max: '2', value: '1' });
     }

@@ -17,7 +17,7 @@ function createHarness({ voiceError } = {}) {
     let stops = 0;
     let playback;
     const storage = {
-        local: { get(_keys, cb) { if (_keys.includes("readerEnabled")) return Promise.resolve({}); cb?.({}); }, set(_value, cb) { cb?.(); }, remove(_key, cb) { cb?.(); } },
+        local: { get(_keys, cb) { if (!cb && _keys.includes("readerEnabled")) return Promise.resolve({}); cb?.({}); }, set(_value, cb) { cb?.(); }, remove(_key, cb) { cb?.(); } },
         session: {
             async get(key) { return { [key]: playback }; },
             async set(value) { playback = Object.values(value)[0]; },
@@ -41,7 +41,7 @@ function createHarness({ voiceError } = {}) {
         scripting: { async executeScript(target) { injections.push(target); } },
         contextMenus: { onClicked: { addListener() {} } },
         action: { onClicked: { addListener() {} } },
-        commands: { onCommand: { addListener() {} } },
+        commands: { onCommand: { addListener(fn) { this.run = fn; } } },
         tabs: {
             async sendMessage(tabId, message, options) {
                 deliveries.push({ tabId, message, options });
@@ -60,7 +60,7 @@ function createHarness({ voiceError } = {}) {
 
     function addFrame(frameId, { selected = '', child = false, focused = true, input = null } = {}) {
         const element = () => ({
-            style: {}, classList: { add() {}, remove() {} }, listeners: new Map(),
+            style: { setProperty(key, value) { this[key] = value; } }, classList: { add() {}, remove() {} }, listeners: new Map(),
             appendChild() {}, remove() {}, setAttribute() {}, removeAttribute() {},
             addEventListener(type, fn) { this.listeners.set(type, fn); }, removeEventListener() {},
             attachShadow() { return element(); },
@@ -125,10 +125,10 @@ function createHarness({ voiceError } = {}) {
     const click = async (frame) => {
         frame.reader.indicator.listeners.get('pointerdown')({ pointerId: 1, button: 0, clientX: 100, clientY: 100, preventDefault() {} });
         frame.documentListeners.get('pointerup')({ pointerId: 1, clientX: 100, clientY: 100 });
-        frame.reader.indicator.listeners.get('click')({ preventDefault() {} });
+        frame.reader.indicator.listeners.get('click')({ isTrusted: true, preventDefault() {} });
         await settle();
     };
-    return { addFrame, setPlaying: () => vm.runInContext('setPlaybackOwner({ tabId: 7 })', background), voices, injections, deliveries, click, settle, backgroundListener, get stops() { return stops; } };
+    return { shortcut: () => chrome.commands.onCommand.run("toggle-reading", { id: 7 }), addFrame, setPlaying: () => vm.runInContext('setPlaybackOwner({ tabId: 7 })', background), voices, injections, deliveries, click, settle, backgroundListener, get stops() { return stops; } };
 }
 
 (async () => {
@@ -161,10 +161,8 @@ function createHarness({ voiceError } = {}) {
         outer.listener({ type: 'PLAYBACK_PREPARING' });
         assert.equal(outer.reader.isPlaying, false, 'preparing does not imply audible playback');
         if (stopWithShortcut) {
-            focused.windowListeners.get('keydown')({
-                altKey: true, shiftKey: true, code: 'KeyU', isTrusted: true,
-                preventDefault() {}, stopPropagation() {}
-            });
+            preparing.shortcut();
+            await new Promise(resolve => setImmediate(resolve));
             await preparing.settle();
         } else {
             await preparing.click(outer);
@@ -183,7 +181,7 @@ function createHarness({ voiceError } = {}) {
     plainTop.reader.indicator.listeners.get('pointerdown')({ pointerId: 1, button: 0, clientX: 100, clientY: 100, preventDefault() {} });
     plainTop.documentListeners.get('pointermove')({ pointerId: 1, buttons: 1, clientX: 120, clientY: 120 });
     plainTop.documentListeners.get('pointerup')({ pointerId: 1, clientX: 120, clientY: 120 });
-    plainTop.reader.indicator.listeners.get('click')({ preventDefault() {} });
+    plainTop.reader.indicator.listeners.get('click')({ isTrusted: true, preventDefault() {} });
     await plain.settle();
     assert.equal(plain.voices.length, 1, 'アイコンのドラッグでは読み上げ要求を送らない');
     assert.equal(plain.injections.length, 1);

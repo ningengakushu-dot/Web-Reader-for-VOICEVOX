@@ -4,9 +4,91 @@ document.addEventListener('DOMContentLoaded', () => {
     const resetBtn = document.getElementById('reset-btn');
     const statusMsg = document.getElementById('status-msg');
     const loader = document.getElementById('loader');
+    const iconLeftClickSelect = document.getElementById('iconLeftClick-select');
+    const actionValue = (value, fallback) =>
+        ['reading', 'pause', 'capture', 'options'].includes(value) ? value : fallback;
+    function clickSettings() {
+        return {
+            iconLeftClickAction: actionValue(iconLeftClickSelect.value, 'reading'),
+            iconRightClickAction: actionValue(iconRightClickSelect.value, 'capture')
+        };
+    }
+
+    async function refreshShortcuts() {
+        let commands;
+        try {
+            commands = await chrome.commands.getAll();
+        } catch {
+            // Chrome側での確認・変更は読み込みに失敗しても利用できる。
+        }
+        for (const [id, name] of [['reading-key', 'toggle-reading'], ['capture-key', 'capture-ocr-reading']]) {
+            const key = document.getElementById(id);
+            const shortcut = commands?.find(c => c.name === name)?.shortcut;
+            key.textContent = '';
+            if (!shortcut) {
+                key.textContent = commands ? '未設定' : '取得できません';
+                continue;
+            }
+            for (const [index, part] of shortcut.split('+').entries()) {
+                if (index) {
+                    const separator = document.createElement('span');
+                    separator.textContent = '+';
+                    key.appendChild(separator);
+                }
+                const cap = document.createElement('kbd');
+                cap.textContent = part;
+                key.appendChild(cap);
+            }
+        }
+    }
+    document.getElementById('edit-shortcuts').addEventListener('click', async () => {
+        try {
+            await chrome.tabs.create({ url: 'chrome://extensions/shortcuts' });
+        } catch {
+            showStatus('Chromeのアドレスバーに chrome://extensions/shortcuts を入力してください。', 'error');
+        }
+    });
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) refreshShortcuts();
+    });
+    chrome.tabs?.onActivated?.addListener(refreshShortcuts);
+    refreshShortcuts();
+
     const iconRightClickSelect = document.getElementById('iconRightClick-select');
     const synthesisModeSelect = document.getElementById('synthesisMode-select');
-    const iconStyleSelect = document.getElementById('iconStyle-select');
+    const dotPalette = document.getElementById('dot-palette');
+    const dotColor = document.getElementById('dot-color');
+    const dotPresets = document.getElementById('dot-presets');
+    const colors = [
+        ['青', '#3498db'], ['藍', '#4956d6'], ['紫', '#974bd6'], ['ピンク', '#e64b98'],
+        ['オレンジ', '#f57833'], ['黄', '#edb51d'], ['青緑', '#079c90'], ['墨', '#343948']
+    ];
+    for (const [name, color] of colors) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.title = name;
+        button.ariaLabel = name;
+        button.value = color;
+        button.style.backgroundColor = color;
+        button.addEventListener('click', () => {
+            dotColor.value = color;
+            updateDotPreview();
+        });
+        dotPresets.appendChild(button);
+    }
+    dotColor.addEventListener('input', updateDotPreview);
+    function updateDotPreview() {
+        iconStylePreview.style.backgroundColor = dotColor.value;
+        for (const button of dotPresets.children) {
+            button.ariaPressed = String(button.value === dotColor.value);
+        }
+    }
+
+    const iconStyles = document.getElementById('icon-styles');
+    function selectedIconStyle() {
+        const value = iconStyles.querySelector('input:checked')?.value;
+        return ICON_STYLE_VALUES.includes(value) ? value : SETTING_DEFAULTS.iconStyle;
+    }
     const iconStylePreview = document.getElementById('iconStyle-preview');
     const iconStyleHintCharacter = document.getElementById('iconStyle-hint-character');
     const customIconRow = document.getElementById('customIcon-row');
@@ -95,7 +177,7 @@ document.addEventListener('DOMContentLoaded', () => {
         // 保存済み設定の復元はエンジンの起動状態に依存しない。
         // キャラクター一覧の取得失敗でスライダーやアイコン設定まで初期化されないよう、
         // storage の読み出しを先に済ませてから一覧の取得を試みる。
-        const storageKeys = ['speakerId', 'synthesisMode', 'iconRightClickAction', 'iconStyle',
+        const storageKeys = ['speakerId', 'synthesisMode', 'iconLeftClickAction', 'iconRightClickAction', 'iconStyle', 'dotColor',
             CHARACTER_ICON_STORAGE_KEY, CUSTOM_ICON_STORAGE_KEY, ...sliders.map(s => s.key)];
         let result = {};
         try {
@@ -114,12 +196,15 @@ document.addEventListener('DOMContentLoaded', () => {
                 s.valueEl.textContent = Number(value).toFixed(s.decimals);
             }
             // 既定は「画面OCR読み上げを開始」（content.js 側の既定値と揃える）
-            iconRightClickSelect.value = result.iconRightClickAction === 'options' ? 'options' : 'capture';
+            iconLeftClickSelect.value = actionValue(result.iconLeftClickAction, 'reading');
+            iconRightClickSelect.value = actionValue(result.iconRightClickAction, 'capture');
             if (synthesisModeSelect) synthesisModeSelect.value = result.synthesisMode === 'auto' ? 'auto' : 'normal';
 
+            dotColor.value = typeof result.dotColor === 'string' && /^#[0-9a-f]{6}$/i.test(result.dotColor)
+                ? result.dotColor : colors[0][1];
             const savedStyle = result.iconStyle;
-            iconStyleSelect.value = ICON_STYLE_VALUES.includes(savedStyle)
-                ? savedStyle : SETTING_DEFAULTS.iconStyle;
+            const style = ICON_STYLE_VALUES.includes(savedStyle) ? savedStyle : SETTING_DEFAULTS.iconStyle;
+            for (const choice of iconStyles.elements) choice.checked = choice.value === style;
             pendingCustomIcon = isSafeRasterDataUrl(result[CUSTOM_ICON_STORAGE_KEY])
                 ? result[CUSTOM_ICON_STORAGE_KEY] : null;
             updateIconStyleUI(sanitizeCharacterIcon(result[CHARACTER_ICON_STORAGE_KEY]));
@@ -428,7 +513,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // 選択中の見た目に応じて、補足説明・画像指定欄・プレビューの表示を切り替える。
     function updateIconStyleUI(characterIcon) {
-        const style = iconStyleSelect.value;
+        const style = selectedIconStyle();
+        dotPalette.hidden = style !== 'dot';
         iconStyleHintCharacter.hidden = style !== 'character';
         customIconRow.hidden = style !== 'custom';
         renderIconPreview(style, characterIcon);
@@ -440,7 +526,10 @@ document.addEventListener('DOMContentLoaded', () => {
         iconStylePreview.style.backgroundImage = '';
         iconStylePreview.textContent = '';
 
-        if (style === 'app') {
+        iconStylePreview.style.backgroundColor = '';
+        if (style === 'dot') {
+            updateDotPreview();
+        } else if (style === 'app') {
             iconStylePreview.classList.add('image');
             iconStylePreview.style.backgroundImage = `url("${chrome.runtime.getURL('images/icon128.png')}")`;
         } else if (style === 'custom' && isSafeRasterDataUrl(pendingCustomIcon)) {
@@ -457,12 +546,12 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
-    iconStyleSelect.addEventListener('change', async () => {
+    iconStyles.addEventListener('change', async () => {
         updateIconStyleUI(null);
-        if (iconStyleSelect.value === 'character') {
+        if (selectedIconStyle() === 'character') {
             // プレビューのために先読みする。失敗しても保存時に再取得するので無視してよい。
             const icon = await buildCharacterIcon().catch(() => null);
-            if (iconStyleSelect.value === 'character') updateIconStyleUI(icon);
+            if (selectedIconStyle() === 'character') updateIconStyleUI(icon);
         }
     });
 
@@ -591,10 +680,11 @@ document.addEventListener('DOMContentLoaded', () => {
             // ENGINEが停止中でも、次の読み上げに適用する方式だけは変更・保存できる。
             // speakerIdを推測して既存の話者選択を上書きしない。
             try {
-                await chrome.storage.local.set({ synthesisMode });
-                showStatus('音声合成方式を保存しました。', 'success');
-            } catch (error) {
-                showStatus('音声合成方式の保存に失敗しました。', 'error');
+                await chrome.storage.local.set({ synthesisMode, ...clickSettings(), dotColor: dotColor.value,
+                    ...(selectedIconStyle() === 'dot' ? { iconStyle: 'dot' } : {}) });
+                showStatus('音声合成方式、クリック操作、円の色を保存しました。', 'success');
+            } catch {
+                showStatus('クリック操作の保存に失敗しました。', 'error');
             }
             return;
         }
@@ -606,9 +696,9 @@ document.addEventListener('DOMContentLoaded', () => {
             s.slider.value = val;
             s.valueEl.textContent = Number(val).toFixed(s.decimals);
         }
-        settings.iconRightClickAction = iconRightClickSelect.value === 'options' ? 'options' : 'capture';
-        settings.iconStyle = ICON_STYLE_VALUES.includes(iconStyleSelect.value)
-            ? iconStyleSelect.value : SETTING_DEFAULTS.iconStyle;
+        Object.assign(settings, clickSettings());
+        settings.dotColor = dotColor.value;
+        settings.iconStyle = selectedIconStyle();
         settings[CUSTOM_ICON_STORAGE_KEY] = isSafeRasterDataUrl(pendingCustomIcon)
             ? pendingCustomIcon : null;
 

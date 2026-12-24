@@ -12,6 +12,7 @@ content.parts.ocr = {
     // キャプチャとOCRを依頼する（オーバーレイが写り込まないようにするため）。
 
     startOcrSelection() {
+        this.pendingPauseNotice = null;
         // 進行中のDOM抽出があれば、その結果から読み上げを開始しない。
         this.regionReadGeneration++;
         if (this.indicator) this.indicator.style.visibility = "";
@@ -293,6 +294,7 @@ content.parts.ocr = {
 
     // OCRの進行状況・完了・エラーを示す小さなトースト表示
     showOcrToast(text) {
+        this.pendingPauseNotice = null;
         if (!this.shadowRoot) return;
         // 前のエラー表示に予約された自動消去が、今から出す表示（進行中のOCR等）を
         // 途中で消してしまわないよう、新しい表示のたびに予約を取り消す。

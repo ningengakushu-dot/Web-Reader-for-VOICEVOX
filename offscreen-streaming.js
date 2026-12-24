@@ -167,6 +167,7 @@
         const previousReadError = { failed: false, reason: undefined };
         let source = null;
         let startTimer = null;
+        let pausePlaybackTimeout = null;
         const abortError = () => new Error("ストリーミング再生が中断されました");
         const ensureActive = () => { if (stopped || controller.signal.aborted) throw abortError(); };
         const stop = () => {
@@ -301,18 +302,34 @@
                             abortListener = () => reject(abortError());
                             controller.signal.addEventListener("abort", abortListener, { once: true });
                             if (controller.signal.aborted) abortListener();
-                            timer = setTimeout(() => {
+                            const expire = () => {
                                 const error = new Error(overallDeadlineFirst
                                     ? "ストリーミング全体の時間上限を超えました"
                                     : "VOICEVOXストリームの受信タイムアウト");
                                 if (!overallDeadlineFirst) error.streamIdleTimeout = true;
                                 reject(error);
                                 if (abortOnTimeout) controller.abort();
-                            }, effectiveTimeout);
+                            };
+                            timer = setTimeout(expire, effectiveTimeout);
+                            if (promise === finished) {
+                                // WAVを全量受信した後だけ、利用者が一時停止した時間を除外する。
+                                let budget = effectiveTimeout;
+                                let startedAt = monotonicNow();
+                                pausePlaybackTimeout = paused => {
+                                    if (paused) {
+                                        clearTimeout(timer);
+                                        budget -= monotonicNow() - startedAt;
+                                    } else {
+                                        startedAt = monotonicNow();
+                                        timer = setTimeout(expire, Math.max(0, budget));
+                                    }
+                                };
+                            }
                         })
                     ]);
                 } finally {
                     clearTimeout(timer);
+                    if (promise === finished) pausePlaybackTimeout = null;
                     if (abortListener) controller.signal.removeEventListener("abort", abortListener);
                 }
             }
@@ -530,6 +547,14 @@
         }
         return {
             run, stop,
+            async togglePause() {
+                if (stopped || playbackState !== "started" || !source) throw new Error("再生中ではありません");
+                const pause = context.state === "running";
+                await (pause ? context.suspend() : context.resume());
+                ensureActive();
+                pausePlaybackTimeout?.(pause);
+                return pause;
+            },
             get started() {
                 return playbackState === "started" || (playbackState === "scheduled"
                     && context !== null && context.currentTime >= firstScheduledAt);

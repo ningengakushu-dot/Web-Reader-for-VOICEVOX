@@ -15,6 +15,10 @@ const notifications = [];
 class MockAudio {
     constructor(url) { this.url = url; this.error = { code: 3, message: 'decode failed' }; }
     play() {
+        if (audioMode === 'hold') {
+            this.plays = (this.plays || 0) + 1;
+            return Promise.resolve();
+        }
         if (audioMode === 'reject-null') return Promise.reject(null);
         if (audioMode === 'reject-undefined') return Promise.reject(undefined);
         if (audioMode === 'error-and-reject') {
@@ -27,7 +31,7 @@ class MockAudio {
         });
         return Promise.resolve();
     }
-    pause() {}
+    pause() { this.pauses = (this.pauses || 0) + 1; }
     removeAttribute() {}
     load() {}
 }
@@ -93,6 +97,26 @@ function enqueue(text, mode) {
 const wait = () => new Promise((resolve) => setTimeout(resolve, 30));
 
 (async () => {
+    const control = type => new Promise(resolve =>
+        listener({ type, target: 'offscreen' }, { id: 'ext-id' }, resolve));
+    const toggle = () => control('TOGGLE_PAUSE_AUDIO');
+    assert.equal((await toggle()).success, false);
+    audioMode = 'hold';
+    await enqueue('pause test');
+    await wait();
+    const audio = vm.runInContext('currentAudio', context);
+    audio.currentTime = 2;
+    assert.equal((await toggle()).paused, true);
+    assert.equal(audio.pauses, 1);
+    assert.equal((await toggle()).paused, false);
+    assert.equal(audio.plays, 2);
+    assert.equal(audio.currentTime, 2);
+    assert.equal((await toggle()).paused, true);
+    await control('STOP_AUDIO');
+    assert.equal((await toggle()).success, false);
+    notifications.length = 0;
+    audioMode = 'error';
+
     for (const sender of [{ id: 'other' }, { id: 'ext-id', tab: { id: 1 }, frameId: 2 },
         { id: 'ext-id', documentId: 'extension-page' }]) {
         assert.equal(listener({ type: 'STOP_AUDIO', target: 'offscreen' }, sender,
@@ -217,6 +241,7 @@ const wait = () => new Promise((resolve) => setTimeout(resolve, 30));
         get currentTime() {
             return this.forcedClock ?? (Date.now() - this.origin) / 1000;
         }
+        async suspend() { this.state = 'suspended'; }
         async resume() { this.state = 'running'; }
         createAnalyser() {
             return { fftSize: 16384, connect() {}, getFloatTimeDomainData(data) { data.fill(0); } };
@@ -528,6 +553,14 @@ const wait = () => new Promise((resolve) => setTimeout(resolve, 30));
     assert.strictEqual(response.success, true);
     await waitUntil(() => integratedContext?.state === 'running'
         && integratedContext.sources.length > 0, 'stream playback must begin before STOP_AUDIO');
+    await waitUntil(() => integratedContext.currentTime > integratedContext.sources[0].at + 0.04,
+        'wait for the stream to become audible');
+    assert.equal((await toggle()).paused, true);
+    assert.equal(integratedContext.state, 'suspended');
+    assert.equal((await toggle()).paused, false);
+    assert.equal(integratedContext.state, 'running');
+    assert.equal(integratedContext.sources.length, 1);
+    assert.equal((await toggle()).paused, true);
     let stopResponse;
     let stopReturn;
     const stopReply = new Promise(resolve => {

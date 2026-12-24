@@ -899,6 +899,16 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
                 .catch(err => sendResponse({ success: false, error: err.message }));
             return true;
 
+        case "TOGGLE_PAUSE":
+            respondWith(enqueueVoiceOperation(async () => {
+                const owner = await getPlaybackOwner();
+                if (owner?.tabId !== sender.tab.id || (owner.documentId && owner.documentId !== sender.documentId)) {
+                    throw new Error("再生対象が変わりました");
+                }
+                return sendToOffscreen({ type: "TOGGLE_PAUSE_AUDIO" });
+            }), sendResponse, result => result);
+            return true;
+
         case "TOGGLE_READING_REQUEST":
             respondWith(dispatchToggleReading(sender.tab?.id), sendResponse);
             return true;

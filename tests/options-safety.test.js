@@ -60,7 +60,8 @@ class MockElement {
 const ids = [
     'reader-toggle', 'reader-status',
     'speaker-select', 'save-btn', 'reset-btn', 'status-msg', 'loader',
-    'iconRightClick-select', 'iconStyle-select', 'iconStyle-preview', 'iconStyle-hint-character',
+    'iconLeftClick-select', 'edit-shortcuts', 'reading-key', 'capture-key',
+    'iconRightClick-select', 'icon-styles', 'dot-palette', 'dot-color', 'dot-presets', 'iconStyle-preview', 'iconStyle-hint-character',
     'customIcon-row', 'customIcon-file', 'customIcon-clear',
     'speed-slider', 'speed-value', 'pitch-slider', 'pitch-value', 'intonation-slider',
     'intonation-value', 'volume-slider', 'volume-value', 'pause-slider', 'pause-value',
@@ -69,13 +70,15 @@ const ids = [
     'engine-path-copy'
 ];
 const elements = Object.fromEntries(ids.map((id) => [id, new MockElement(id)]));
+const styleChoices = ['dot', 'app', 'character', 'custom'].map(value => ({ value, checked: false }));
+elements['icon-styles'].elements = styleChoices;
+elements['icon-styles'].querySelector = () => styleChoices.find(choice => choice.checked);
 Object.assign(elements['speed-slider'], { min: '0.5', max: '2.0', value: '1.0' });
 Object.assign(elements['pitch-slider'], { min: '-0.15', max: '0.15', value: '0' });
 Object.assign(elements['intonation-slider'], { min: '0', max: '2', value: '1' });
 Object.assign(elements['volume-slider'], { min: '0', max: '2', value: '1' });
 Object.assign(elements['pause-slider'], { min: '0', max: '2', value: '1' });
 Object.assign(elements['iconSize-slider'], { min: '16', max: '64', value: '16' });
-elements['iconStyle-select'].value = 'custom';
 elements['iconRightClick-select'].value = 'capture';
 
 let domReady;
@@ -132,7 +135,15 @@ const stored = {
     vv_custom_icon: 'data:image/svg+xml;base64,PHN2Zz48c2NyaXB0PmFsZXJ0KDEpPC9zY3JpcHQ+PC9zdmc+',
     vv_character_icon: { name: 'x'.repeat(500), dataUrl: 'javascript:alert(1)' }
 };
+let onTabActivated;
+let shortcut = 'Alt+Shift+U';
+let opened;
 const chrome = {
+    commands: { async getAll() { return [{ name: 'toggle-reading', shortcut }]; } },
+    tabs: {
+        onActivated: { addListener(fn) { onTabActivated = fn; } },
+        async create({ url }) { opened = url; }
+    },
     runtime: {
         id: 'ext-id',
         lastError: null,
@@ -379,6 +390,36 @@ setTimeout(async () => {
             'a failed connection check must be reported');
         assert.notStrictEqual(elements['engine-setup'].open, true,
             'a failed connection must not push the advanced setup at the user');
+
+        assert.equal(styleChoices.find(choice => choice.checked).value, 'custom');
+        assert.equal(elements['customIcon-row'].hidden, false);
+        for (const choice of styleChoices) choice.checked = choice.value === 'app';
+        await elements['icon-styles'].listeners.change();
+        assert.equal(elements['customIcon-row'].hidden, true);
+        assert.match(elements['iconStyle-preview'].style.backgroundImage, /images\/icon128\.png/);
+        for (const choice of styleChoices) choice.checked = choice.value === 'dot';
+        await elements['icon-styles'].listeners.change();
+        assert.equal(elements['iconStyle-preview'].style.backgroundImage, '');
+        assert.equal(elements['dot-palette'].hidden, false);
+        assert.equal(elements['dot-presets'].children.length, 8);
+        elements['dot-presets'].children[2].listeners.click();
+        assert.equal(elements['iconStyle-preview'].style.backgroundColor, '#974bd6');
+        elements['dot-color'].value = '#123456';
+        elements['dot-color'].listeners.input();
+        assert.equal(elements['iconStyle-preview'].style.backgroundColor, '#123456');
+        assert.equal(elements['iconLeftClick-select'].value, 'reading');
+        assert.equal(elements['iconRightClick-select'].value, 'capture');
+        assert.equal(elements['reading-key'].children.map(el => el.textContent).join(''), shortcut);
+        assert.equal(elements['capture-key'].textContent, '未設定');
+        await elements['edit-shortcuts'].listeners.click();
+        assert.equal(opened, 'chrome://extensions/shortcuts');
+        shortcut = 'Alt+Shift+Y';
+        await onTabActivated();
+        assert.equal(elements['reading-key'].children.map(el => el.textContent).join(''), shortcut);
+        shortcut = '';
+        await onTabActivated();
+        assert.equal(elements['reading-key'].children.length, 0);
+        assert.equal(elements['reading-key'].textContent, '未設定');
 
         await checkStaleResponseIsIgnored();
         await checkSpeakersRecoverOnReconnect();

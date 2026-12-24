@@ -35,7 +35,6 @@ class VVRadioReader {
         this.ocrToastDismissTimer = null;
         // 登録したリスナー（deactivate でまとめて解除する）
         this.storageListeners = [];
-        this.keyboardShortcutListener = null;
         this.messageListener = null;
         this.pageShowListener = null;
         this.pageHideListener = null;
@@ -62,7 +61,6 @@ class VVRadioReader {
             this.removeLegacyNotice();
         }
         this.setupMessageListener();
-        this.setupKeyboardShortcutFallback();
         this.setupPageShowReset();
         if (this.isTopFrame) this.sendPlaybackPageEvent("PLAYBACK_PAGE_READY");
     }
@@ -121,10 +119,6 @@ class VVRadioReader {
             try { chrome.storage.onChanged.removeListener(fn); } catch (e) { /* 無効化済み */ }
         }
         this.storageListeners = [];
-        if (this.keyboardShortcutListener) {
-            window.removeEventListener("keydown", this.keyboardShortcutListener, true);
-            this.keyboardShortcutListener = null;
-        }
         if (this.messageListener) {
             try { chrome.runtime.onMessage.removeListener(this.messageListener); } catch (e) { /* 無効化済み */ }
             this.messageListener = null;

@@ -88,7 +88,7 @@ if (!/readJsonResponseWithLimit/.test(backgroundSource)
 if (!/isSafeRasterDataUrl/.test(optionsSource) || !/ICON_DECODE_MAX_PIXELS/.test(optionsSource)) {
     fail('stored/uploaded icon validation is incomplete');
 }
-if (!/keyboardShortcutListener/.test(contentSource) || !/messageListener/.test(contentSource)) {
+if (/keyboardShortcutListener|KeyU/.test(contentSource) || !/onMessage\.removeListener\(this\.messageListener\)/.test(contentSource)) {
     fail('content listener cleanup is incomplete');
 }
 for (const file of firstPartyJs) {
