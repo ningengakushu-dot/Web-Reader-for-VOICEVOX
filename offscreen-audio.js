@@ -441,6 +441,25 @@ async function generateVoiceBlob(text, settings, preparedQuery = null) {
 /**
  * 再生待ちキューを処理する
  */
+let playbackPaused = false;
+let playAttempt = 0;
+
+async function togglePlaybackPause() {
+    const audio = currentAudio;
+    if (!audio || audio.ended) throw new Error("再生中ではありません");
+    if (playbackPaused) {
+        await audio.play();
+        if (audio !== currentAudio) throw new Error("再生対象が変わりました");
+        playbackPaused = false;
+    } else {
+        // pause() が未完了の play() を AbortError にしても、音声とキューを破棄しない。
+        playAttempt++;
+        audio.pause();
+        playbackPaused = true;
+    }
+    return playbackPaused;
+}
+
 async function processPlayback(continuePlayback = false) {
     if (isPlaying || audioQueue.length === 0) return;
 
@@ -473,6 +492,7 @@ async function processPlayback(continuePlayback = false) {
     // processSynthesis 側の上限判定により、それより先の文はテキストのまま待機する。
     processSynthesis();
     const audio = new Audio(current.url);
+    playbackPaused = false;
     currentAudio = audio;
     currentAudioUrl = current.url;
 
@@ -511,9 +531,11 @@ async function processPlayback(continuePlayback = false) {
         cleanup(false);
     };
 
+    const attempt = ++playAttempt;
     try {
         await audio.play();
     } catch (err) {
+        if (attempt !== playAttempt) return;
         if (generation !== playbackGeneration) return;
         console.error("Offscreen: play()失敗:", err.name, err.message);
         notifyBackground("PLAYBACK_ERROR", { error: `${err.name}: ${err.message}` });
@@ -522,6 +544,8 @@ async function processPlayback(continuePlayback = false) {
 }
 
 function stopAll() {
+    playbackPaused = false;
+    playAttempt++;
     // 何も動いていないときの停止（読み上げ開始前の STOP_AUDIO・二度目の停止）では
     // PLAYBACK_STOPPED を通知しない。開始直前に「停止」が届くと capture.html の
     // 表示が「停止しました」→「再生中」と往復し、タブのアイコンも一瞬点滅する。

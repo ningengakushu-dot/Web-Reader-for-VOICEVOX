@@ -24,41 +24,7 @@ content.parts.reading = {
         return window.getSelection().toString().trim();
     },
 
-    setupKeyboardShortcutFallback() {
-        this.keyboardShortcutListener = (event) => {
-            if (!this.active || event.repeat || !event.isTrusted) return;
-            if (!this.isShortcutEvent(event)) return;
-            if (!this.shouldHandleToggleReading()) return;
-
-            // Chrome commands が未割当/競合していて background に届かない場合の保険。
-            // content 側では実行せず background に集約し、commands 経路との二重処理を防ぐ。
-            event.preventDefault();
-            event.stopPropagation();
-
-            try {
-                if (!chrome.runtime?.id) return;
-                chrome.runtime.sendMessage({ type: "SHORTCUT_PRESSED" }, () => {
-                    if (chrome.runtime.lastError) {
-                        console.warn("Web Reader for VOICEVOX: ショートカット通知に失敗:",
-                            chrome.runtime.lastError.message);
-                    }
-                });
-            } catch (error) {
-                // 更新・再読み込み直後の古いcontent scriptでは何もしない。
-            }
-        };
-        document.addEventListener("keydown", this.keyboardShortcutListener, true);
-    },
-
-    isShortcutEvent(event) {
-        const key = (event.key || "").toLowerCase();
-        return event.altKey
-            && event.shiftKey
-            && !event.ctrlKey
-            && !event.metaKey
-            && (event.code === "KeyU" || key === "u");
-    },
-
+    // キー割り当てと解除はChromeに任せる。固定キーをページ側で横取りしない。
     requestToggleReading() {
         if (!this.active) return;
         if (this.isPlaying) {

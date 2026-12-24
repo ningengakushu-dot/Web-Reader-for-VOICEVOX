@@ -72,7 +72,7 @@
             }
             return { ok: true, message: sanitized };
         }
-        if (message.type === "STOP_AUDIO" || message.type === "PREWARM_OCR") {
+        if (message.type === "TOGGLE_PAUSE_AUDIO" || message.type === "STOP_AUDIO" || message.type === "PREWARM_OCR") {
             return { ok: true, message };
         }
         return { ok: false, error: "不明な要求です" };

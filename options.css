@@ -48,6 +48,98 @@ h1 {
     margin-bottom: 24px;
 }
 
+.shortcuts {
+    border-top: 1px solid var(--border);
+    padding-top: 20px;
+}
+
+.shortcut-heading,
+.shortcut-list > div {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+
+.shortcut-heading h3,
+#edit-shortcuts {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+    color: var(--primary);
+    font-size: 15px;
+    font-weight: 600;
+}
+
+#edit-shortcuts {
+    padding: 8px 12px;
+    font-size: 13px;
+    border: 1px solid #cbb8cc;
+    border-radius: var(--radius);
+    background: var(--card-bg);
+    cursor: pointer;
+}
+
+#edit-shortcuts:hover {
+    background: #f8f2f8;
+    border-color: var(--primary);
+}
+
+#edit-shortcuts:focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
+}
+
+.shortcut-list {
+    margin: 12px 0 0;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    font-size: 14px;
+}
+
+.shortcut-list > div {
+    min-height: 30px;
+    padding: 10px 16px;
+}
+
+.shortcut-list > div + div {
+    border-top: 1px solid #eae7eb;
+}
+
+.shortcut-list dd {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+    margin: 0;
+    color: var(--text-muted);
+    font-size: 13px;
+}
+
+.shortcut-list kbd {
+    padding: 3px 8px;
+    color: var(--text);
+    font: 600 13px/18px 'Segoe UI', sans-serif;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-bottom-width: 2px;
+    border-radius: 5px;
+}
+
+.shortcuts .hint {
+    line-height: 1.6;
+    margin: 10px 0 0;
+}
+
+@media (max-width: 440px) {
+    .shortcut-list > div {
+        flex-direction: column;
+        align-items: flex-start;
+    }
+}
+
 /* 設定を役割ごとにまとめるセクション */
 .settings-group {
     margin-bottom: 28px;
@@ -90,20 +182,6 @@ h1 {
     .slider-grid {
         grid-template-columns: minmax(0, 1fr);
     }
-}
-
-/* 「アイコンの見た目」のドロップダウンとプレビューを横並びにする */
-.icon-style-row {
-    display: flex;
-    align-items: center;
-    gap: 16px;
-    flex-wrap: wrap;
-}
-
-/* スライダー 2 列と同じ幅に揃え、右側にプレビューを置く余白を確保する */
-.icon-style-select-wrapper {
-    flex: 0 1 300px;
-    min-width: 0;
 }
 
 label {
@@ -158,38 +236,258 @@ select:focus-visible {
     margin-top: 8px;
 }
 
-/* ページ内アイコンの見た目プレビュー。実際の表示と同じ見え方にする。 */
-.icon-preview-row {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    flex-shrink: 0;
+.icon-panel {
+    --icon-accent: #55219a;
+    container-type: inline-size;
+    border: 1px solid #dbe0e9;
+    border-radius: 12px;
+    box-shadow: 0 2px 4px #1c243010;
+    margin-bottom: 16px;
 }
 
-.icon-preview-row .hint {
-    margin-top: 0;
+.icon-panel .group-title {
+    margin: 0;
+    padding: 14px 20px;
+    color: var(--icon-accent);
+    font-size: 16px;
+    border-bottom: 1px solid #e3e7ef;
+}
+
+.icon-columns {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding: 20px 0;
+}
+
+.icon-appearance,
+.icon-actions {
+    padding: 0 20px;
+    min-width: 0;
+}
+
+.icon-actions {
+    border-left: 1px solid #e3e7ef;
+}
+
+.icon-actions h3 {
+    margin: 0 0 16px;
+    font-size: 15px;
+}
+
+.icon-actions .settings-section {
+    margin: 0 0 16px;
+}
+
+.icon-actions .settings-section:last-child {
+    margin-bottom: 0;
+}
+
+.icon-actions select {
+    min-width: 0;
+    padding: 9px 32px 9px 10px;
+    font-size: 14px;
+    border-color: #b6bfce;
+}
+
+.icon-preview-row {
+    display: grid;
+    place-items: center;
+    margin-bottom: 18px;
+}
+
+#icon-styles {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+    border: 0;
+    min-width: 0;
+    padding: 0;
+    margin: 0;
+}
+
+#icon-styles label {
+    position: relative;
+    display: grid;
+    place-items: center;
+    aspect-ratio: 1;
+    margin: 0;
+    cursor: pointer;
+    border: 1px solid #b6bfce;
+    border-radius: 8px;
+    color: #505b6d;
+}
+
+#icon-styles input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    opacity: 0;
+    cursor: pointer;
+}
+
+#icon-styles label:hover,
+#icon-styles label:has(:checked) {
+    border-color: var(--icon-accent);
+    background: #f8f5ff;
+}
+
+#icon-styles label:has(:checked) {
+    box-shadow: inset 0 0 0 1px var(--icon-accent);
+}
+
+#icon-styles label:has(:checked)::after {
+    content: "✓";
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    border-radius: 50%;
+    background: var(--icon-accent);
+    color: white;
+    font: bold 10px/14px sans-serif;
+    width: 14px;
+    text-align: center;
+    pointer-events: none;
+}
+
+#icon-styles label:has(:focus-visible) {
+    outline: 2px solid var(--icon-accent);
+    outline-offset: 3px;
+}
+
+#icon-styles svg,
+#icon-styles img {
+    width: 55%;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    pointer-events: none;
+}
+
+#icon-styles .character-tile { width: 90%; }
+#icon-styles label:has(.character-tile):has(:checked)::after { top: -4px; right: -4px; }
+
+#dot-palette:not([hidden]) {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: center;
+    margin-top: 16px;
+    gap: 8px;
+}
+
+#dot-palette label { margin: 0; }
+#dot-color {
+    width: 42px;
+    height: 26px;
+    padding: 0 2px;
+    background: white;
+    border: 1px solid #b6bfce;
+    border-radius: 6px;
+    cursor: pointer;
+}
+
+#dot-presets {
+    display: flex;
+    grid-column: 1 / -1;
+    justify-content: space-between;
+    gap: 4px;
+    flex-wrap: wrap;
+    padding: 3px;
+}
+
+#dot-presets button {
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border-radius: 50%;
+    border: 1px solid #0001;
+    cursor: pointer;
+}
+
+#dot-presets button[aria-pressed="true"] {
+    outline: 2px solid var(--icon-accent);
+    outline-offset: 2px;
+}
+
+#dot-presets button:focus-visible {
+    outline: 2px dashed currentColor;
+    outline-offset: 3px;
+}
+
+.icon-size {
+    display: grid;
+    grid-template-columns: auto 4em minmax(0, 1fr);
+    align-items: center;
+    gap: 10px;
+    margin-top: 20px;
+}
+
+.icon-size label { margin: 0; }
+.icon-size output {
+    color: #505b6d;
+    text-align: right;
+    font-size: 14px;
+    font-variant-numeric: tabular-nums;
+}
+
+#iconSize-slider {
+    width: 100%;
+    margin: 0;
+    accent-color: var(--icon-accent);
+    cursor: pointer;
+}
+
+#customIcon-file { max-width: 100%; }
+
+@container (max-width: 560px) {
+    .icon-columns { grid-template-columns: minmax(0, 1fr); }
+    .icon-appearance {
+        width: min(100%, 380px);
+        box-sizing: border-box;
+        margin: auto;
+    }
+    .icon-actions {
+        margin-top: 20px;
+        padding-top: 20px;
+        border-left: 0;
+        border-top: 1px solid #e3e7ef;
+    }
+}
+
+@container (max-width: 260px) {
+    .icon-appearance, .icon-actions { padding-inline: 10px; }
+    .icon-actions select {
+        font-size: 13px;
+        padding-inline: 6px 22px;
+        background-position: right 4px center;
+    }
+    #icon-styles { gap: 6px; }
+    #icon-styles label:has(:checked)::after { top: -4px; right: -4px; }
 }
 
 .icon-preview {
     display: flex;
     align-items: center;
     justify-content: center;
-    width: 32px;
-    height: 32px;
+    width: 82px;
+    height: 82px;
     border-radius: 50%;
     background-color: #3498db;
     box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
     color: #ffffff;
-    font-size: 20px;
+    font-size: 46px;
     font-weight: 700;
     line-height: 1;
     overflow: hidden;
 }
 
 .icon-preview.image {
-    background-color: transparent;
-    box-shadow: none;
-    background-size: contain;
+    background-color: white;
+    box-shadow: 0 0 0 1px #dbe0e9, 0 2px 4px #1c243020;
+    background-size: 94%;
     background-position: center;
     background-repeat: no-repeat;
 }

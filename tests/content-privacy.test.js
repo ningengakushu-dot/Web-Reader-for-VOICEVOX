@@ -5,7 +5,7 @@ const { readContentSource } = require('./content-source');
 const source = readContentSource();
 const listeners = new Map();
 const createElement = () => ({
-    id: '', style: {}, textContent: '', className: '', classList: { add() {}, remove() {} },
+    id: '', style: { setProperty(key, value) { this[key] = value; } }, textContent: '', className: '', classList: { add() {}, remove() {} },
     appendChild() {}, remove() {}, setAttribute() {}, removeAttribute() {},
     addEventListener(type, fn) { listeners.set(type, fn); }, removeEventListener() {},
     attachShadow() { return createElement(); }, querySelector() { return createElement(); },
@@ -40,6 +40,12 @@ const context = vm.createContext({
 vm.runInContext(source, context, { filename: 'content-modules.js' });
 const reader = context.window.__vvRadioReaderInstance;
 assert.ok(reader);
+reader.applyIndicatorStyle({ iconStyle: 'dot', dotColor: '#123456' });
+assert.equal(reader.indicator.style['--dot-color'], '#123456');
+reader.applyIndicatorStyle({ iconStyle: 'dot', dotColor: 'url(https://example.invalid)' });
+assert.equal(reader.indicator.style['--dot-color'], '#3498db');
+reader.applyIndicatorStyle({ iconStyle: 'character', dotColor: '#123456' });
+assert.equal(reader.indicator.style['--dot-color'], '#3498db');
 
 documentMock.activeElement = {
     tagName: 'INPUT', type: 'password', value: 'top-secret', selectionStart: 0, selectionEnd: 10

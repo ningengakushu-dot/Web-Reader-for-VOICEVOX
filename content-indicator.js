@@ -9,7 +9,7 @@ content.parts.indicator = {
     // アイコンのサイズと見た目をストレージから読み込んで適用し、変更をリアルタイムに反映する
     // （content script は constants.js を読み込まないため、キー名と既定値は直値で持つ）
     applyIconAppearance() {
-        const keys = ["iconSize", "iconStyle", "vv_character_icon", "vv_custom_icon"];
+        const keys = ["iconLeftClickAction", "iconRightClickAction", "iconSize", "iconStyle", "dotColor", "vv_character_icon", "vv_custom_icon"];
         chrome.storage.local.get(keys, (res) => {
             if (!this.active || !this.indicator || chrome.runtime.lastError) return;
             this.applyIndicatorSize(res.iconSize || 32);
@@ -29,7 +29,7 @@ content.parts.indicator = {
 
             // 見た目のリアルタイム反映。設定画面での保存直後に開いているページへ即反映する。
             // 画像データは storage 側にしか無いため、変更があれば毎回まとめて読み直す。
-            if (changes.iconStyle || changes.vv_character_icon || changes.vv_custom_icon) {
+            if (changes.iconLeftClickAction || changes.iconRightClickAction || changes.iconStyle || changes.dotColor || changes.vv_character_icon || changes.vv_custom_icon) {
                 chrome.storage.local.get(keys, (res) => {
                     if (!this.active || !this.indicator || chrome.runtime.lastError) return;
                     this.applyIndicatorStyle(res);
@@ -65,10 +65,19 @@ content.parts.indicator = {
         el.style.backgroundImage = '';
         el.textContent = '';
         // 既定の円でも、ホバーで何のアイコンか分かるようにしておく（初回利用者向け）。
-        el.title = INDICATOR_DEFAULT_TITLE;
-        el.setAttribute("aria-label", INDICATOR_DEFAULT_TITLE);
+        const labels = { reading: "読み上げ開始/停止", pause: "読み上げを一時停止/再開",
+            capture: "画面OCR読み上げ", options: "オプション画面を開く" };
+        const valid = value => Object.hasOwn(labels, value);
+        this.leftAction = valid(res.iconLeftClickAction) ? res.iconLeftClickAction : "reading";
+        this.rightAction = valid(res.iconRightClickAction) ? res.iconRightClickAction : "capture";
+        const title = `Web Reader for VOICEVOX（左クリック: ${labels[this.leftAction]}、右クリック: ${labels[this.rightAction]}）`;
+        el.title = title;
+        el.setAttribute("aria-label", title);
 
         const style = ['dot', 'app', 'character', 'custom'].includes(res.iconStyle) ? res.iconStyle : 'dot';
+        const dotColor = style === 'dot' && typeof res.dotColor === 'string' && /^#[0-9a-f]{6}$/i.test(res.dotColor)
+            ? res.dotColor : '#3498db';
+        el.style.setProperty('--dot-color', dotColor);
         const safeRasterDataUrl = (url) => typeof url === 'string'
             && url.length <= 2 * 1024 * 1024
             && /^data:image\/(?:png|jpeg|webp|gif);base64,[a-z0-9+/=]+$/i.test(url);
@@ -100,7 +109,7 @@ content.parts.indicator = {
             const character = res.vv_character_icon;
             const name = typeof character?.name === 'string' ? character.name.trim().slice(0, 100) : '';
             if (!name) return;
-            el.title = `${name} — ${INDICATOR_DEFAULT_TITLE}`;
+            el.title = `${name} — ${title}`;
             el.setAttribute("aria-label", el.title);
             if (safeRasterDataUrl(character.dataUrl)) {
                 asImage(character.dataUrl);
@@ -140,44 +149,40 @@ content.parts.indicator = {
 
         const isDragging = this.enableIndicatorDrag();
 
-        // 読み上げ開始/停止のトグルリスナー（左クリック）
         this.indicator.addEventListener("click", (e) => {
-            // ドラッグ操作だった場合はクリック判定を破棄（競合回避）
-            if (isDragging()) {
-                e.preventDefault();
-                return;
-            }
-
-            // 本文が別オリジンの子フレーム内にある場合も、そのフレームの選択を読む。
-            this.requestToggleReading();
+            if (!e.isTrusted || isDragging()) return;
+            this.runIconAction(this.leftAction || "reading");
         });
-
-        // 右クリックリスナー。動作は設定で切替可能（既定: 画面OCR読み上げの開始）。
-        // 従来のオプション画面を開く動作は、設定 iconRightClickAction を
-        // "options" にすることで維持できる。
         this.indicator.addEventListener("contextmenu", (e) => {
+            if (!e.isTrusted) return;
             e.preventDefault();
-            try {
-                if (!this.active || !chrome.runtime?.id) return;
-                chrome.storage.local.get({ iconRightClickAction: "capture" }, (res) => {
-                    if (!this.active || chrome.runtime.lastError) return;
-                    if (res.iconRightClickAction === "options") {
-                        chrome.runtime.sendMessage({ type: "OPEN_OPTIONS" }, () => {
-                            void chrome.runtime.lastError;
-                        });
-                    } else {
-                        // ページ内の範囲選択オーバーレイを直接開始する
-                        // （インジケーターはトップフレームにのみ存在する）
-                        this.startOcrSelection();
-                    }
-                });
-            } catch (error) {
-                // 更新・再読み込み直後の古いcontent scriptでは何もしない。
-            }
+            this.runIconAction(this.rightAction || "capture");
         });
 
         this.shadowRoot.appendChild(this.indicator);
         this.restoreIndicatorPosition();
+    },
+
+    runIconAction(action) {
+        try {
+            if (!this.active || !chrome.runtime?.id) return;
+            if (action === "reading") {
+                this.requestToggleReading();
+            } else if (action === "capture") {
+                this.startOcrSelection();
+            } else if (action === "pause") {
+                const revision = this.playbackRevision;
+                chrome.runtime.sendMessage({ type: "TOGGLE_PAUSE" }, response => {
+                    const failed = chrome.runtime.lastError || !response?.success;
+                    if (!this.active || revision !== this.playbackRevision) return;
+                    this.showOcrToast(failed ? "このタブに操作できる読み上げがありません。"
+                        : response.paused ? "読み上げを一時停止しました。" : "読み上げを再開しました。");
+                    this.scheduleOcrToastDismiss(2000);
+                });
+            } else if (action === "options") {
+                chrome.runtime.sendMessage({ type: "OPEN_OPTIONS" }, () => { void chrome.runtime.lastError; });
+            }
+        } catch { /* 更新後に無効になったコンテキスト */ }
     },
 
     // インジケーターのスタイル定義を作る。
@@ -187,7 +192,7 @@ content.parts.indicator = {
         style.textContent = `
             #vvradio-indicator {
                 position: fixed; bottom: 20px; right: 20px; width: 32px; height: 32px;
-                background-color: #3498db; border-radius: 50%; z-index: 2147483647;
+                background-color: var(--dot-color, #3498db); border-radius: 50%; z-index: 2147483647;
                 opacity: 0.4; transition: opacity 0.3s ease, transform 0.2s ease, box-shadow 0.3s ease;
                 cursor: grab; display: flex; align-items: center; justify-content: center;
                 touch-action: none; user-select: none;

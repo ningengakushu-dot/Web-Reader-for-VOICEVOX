@@ -50,7 +50,7 @@ function createHarness({ voiceError } = {}) {
 
     function addFrame(frameId, { selected = '', child = false, focused = true, input = null } = {}) {
         const element = () => ({
-            style: {}, classList: { add() {}, remove() {} }, listeners: new Map(),
+            style: { setProperty(key, value) { this[key] = value; } }, classList: { add() {}, remove() {} }, listeners: new Map(),
             appendChild() {}, remove() {}, setAttribute() {}, removeAttribute() {},
             addEventListener(type, fn) { this.listeners.set(type, fn); }, removeEventListener() {},
             attachShadow() { return element(); },
@@ -114,7 +114,7 @@ function createHarness({ voiceError } = {}) {
     const click = async (frame) => {
         frame.reader.indicator.listeners.get('pointerdown')({ pointerId: 1, button: 0, clientX: 100, clientY: 100, preventDefault() {} });
         frame.documentListeners.get('pointerup')({ pointerId: 1, clientX: 100, clientY: 100 });
-        frame.reader.indicator.listeners.get('click')({ preventDefault() {} });
+        frame.reader.indicator.listeners.get('click')({ isTrusted: true, preventDefault() {} });
         await settle();
     };
     return { addFrame, voices, injections, deliveries, click, settle, backgroundListener, get stops() { return stops; } };
@@ -148,7 +148,7 @@ function createHarness({ voiceError } = {}) {
     plainTop.reader.indicator.listeners.get('pointerdown')({ pointerId: 1, button: 0, clientX: 100, clientY: 100, preventDefault() {} });
     plainTop.documentListeners.get('pointermove')({ pointerId: 1, buttons: 1, clientX: 120, clientY: 120 });
     plainTop.documentListeners.get('pointerup')({ pointerId: 1, clientX: 120, clientY: 120 });
-    plainTop.reader.indicator.listeners.get('click')({ preventDefault() {} });
+    plainTop.reader.indicator.listeners.get('click')({ isTrusted: true, preventDefault() {} });
     await plain.settle();
     assert.equal(plain.voices.length, 1, 'アイコンのドラッグでは読み上げ要求を送らない');
     assert.equal(plain.injections.length, 1);
