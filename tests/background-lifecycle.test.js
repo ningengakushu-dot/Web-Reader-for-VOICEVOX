@@ -200,6 +200,55 @@ const send = (message, sender) => new Promise((resolve) => {
         assert.ok(offscreenMessages.some((m) => m.type === 'ENQUEUE_TEXTS'));
     }
 
+    // 停止を撮影中に受けた要求は、遅れて撮影が終わっても認識に進まない。
+    {
+        const capture = chrome.tabs.captureVisibleTab;
+        let releaseCapture;
+        let captureEntered;
+        const entered = new Promise(resolve => { captureEntered = resolve; });
+        chrome.tabs.captureVisibleTab = () => new Promise(resolve => {
+            releaseCapture = resolve;
+            captureEntered();
+        });
+        const region = { rect: { x: 0, y: 0, width: 100, height: 50 }, viewportWidth: 1000 };
+        offscreenMessages.length = 0;
+        const started = send({ type: 'CAPTURE_OCR_REGION', ...region }, { tab: captureTab, frameId: 0 });
+        await entered;
+        await send({ type: 'STOP_ALL' }, { tab: captureTab });
+        releaseCapture('data:image/png;base64,AA==');
+        const response = await started;
+        assert.equal(response.cancelled, true);
+        assert.ok(!offscreenMessages.some(m => m.type === 'OCR_RECOGNIZE'));
+        chrome.tabs.captureVisibleTab = capture;
+    }
+
+    // SWの再起動をまたいでも、実行中の番号だけを再生できる。
+    {
+        const region = { rect: { x: 0, y: 0, width: 100, height: 50 }, viewportWidth: 1000 };
+        const captureOcr = async () => {
+            offscreenMessages.length = 0;
+            await send({ type: 'CAPTURE_OCR_REGION', ...region }, { tab: captureTab, frameId: 0 });
+            return offscreenMessages.find(m => m.type === 'OCR_RECOGNIZE').requestId;
+        };
+        const complete = id => send({ type: 'OCR_COMPLETE', target: 'background', tabId: captureTab.id,
+            requestId: id, text: '遅れて届いた図のラベル' }, offscreenSender);
+        const stopped = await captureOcr();
+        await send({ type: 'STOP_ALL' }, { tab: captureTab });
+        vm.runInNewContext(source, { ...context });
+        await complete(stopped);
+        await settle();
+        assert.ok(!offscreenMessages.some(m => m.type === 'ENQUEUE_TEXTS'));
+
+        const current = await captureOcr();
+        vm.runInNewContext(source, { ...context });
+        await complete(current);
+        await settle();
+        assert.equal(offscreenMessages.filter(m => m.type === 'ENQUEUE_TEXTS').length, 1);
+        await complete(current);
+        await settle();
+        assert.equal(offscreenMessages.filter(m => m.type === 'ENQUEUE_TEXTS').length, 1);
+    }
+
     // --- 長文の二次分割（詳細は tests/speech-text.test.js） ---
     {
         // vm 内の配列は別 realm のため、値で比較する

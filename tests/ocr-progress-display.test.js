@@ -38,7 +38,7 @@ function legacyOverallProgress(messages) {
     return values;
 }
 
-function createScenario({ ambiguous, horizontalConfidence, withLogger }) {
+function createScenario({ ambiguous, horizontalConfidence, verticalConfidence = 88, withLogger, emptyAuto = false }) {
     const recognizeCalls = [];
     const events = [];
     const displayValues = [];
@@ -46,10 +46,10 @@ function createScenario({ ambiguous, horizontalConfidence, withLogger }) {
     const dataFor = (lang, image) => {
         if (image.kind === 'gray') {
             return lang === 'jpn_vert'
-                ? { confidence: 88, blocks: { tag: 'v-full' } }
+                ? { confidence: verticalConfidence, blocks: { tag: 'v-full' } }
                 : { confidence: horizontalConfidence, blocks: { tag: 'h-full' } };
         }
-        if (image.kind === 'preprocessed') return { confidence: 60, blocks: { tag: 'pre' } };
+        if (image.kind === 'preprocessed') return { confidence: emptyAuto ? 40 : 60, blocks: { tag: 'pre' } };
         return { confidence: 65, blocks: { tag: image.kind } };
     };
 
@@ -66,22 +66,28 @@ function createScenario({ ambiguous, horizontalConfidence, withLogger }) {
         clearTimeout,
         chrome: { runtime: { getURL: (value) => value } },
         Tesseract: {
-            PSM: { SINGLE_BLOCK_VERT_TEXT: '5', SINGLE_BLOCK: '6', SINGLE_CHAR: '10' },
-            createWorker: (lang, oem, options) => Promise.resolve({
-                setParameters: async () => {},
-                terminate: async () => {},
-                recognize: async (image) => {
-                    recognizeCalls.push({ lang, kind: image.kind || 'source' });
-                    // await を挟んで進捗を報告し、並行recognizeの交互到着を再現する。
-                    // jpn_vert は歩調を落とし、進捗値の食い違い（旧方式の誤後退検知）を作る。
-                    for (const progress of PROGRESS_STEPS[lang]) {
-                        await Promise.resolve();
-                        if (lang === 'jpn_vert') await Promise.resolve();
-                        options.logger({ status: 'recognizing text', progress, emittedBy: lang });
+            PSM: { AUTO: '3', SINGLE_BLOCK_VERT_TEXT: '5', SINGLE_BLOCK: '6', SINGLE_CHAR: '10' },
+            createWorker: (lang, oem, options) => {
+                let mode;
+                return Promise.resolve({
+                    setParameters: async ({ tessedit_pageseg_mode }) => { mode = tessedit_pageseg_mode; },
+                    terminate: async () => {},
+                    recognize: async (image) => {
+                        recognizeCalls.push({ lang, kind: image.kind || 'source' });
+                        // await を挟んで進捗を報告し、並行recognizeの交互到着を再現する。
+                        // jpn_vert は歩調を落とし、進捗値の食い違い（旧方式の誤後退検知）を作る。
+                        for (const progress of PROGRESS_STEPS[lang]) {
+                            await Promise.resolve();
+                            if (lang === 'jpn_vert') await Promise.resolve();
+                            options.logger({ status: 'recognizing text', progress, emittedBy: lang });
+                        }
+                        const data = emptyAuto && mode === '3'
+                            ? { text: '', confidence: 95, blocks: [] }
+                            : dataFor(lang, image);
+                        return { data };
                     }
-                    return { data: dataFor(lang, image) };
-                }
-            })
+                });
+            }
         },
         toGrayscale: (canvas) => ({ kind: 'gray', width: canvas.width, height: canvas.height }),
         // 認識入力の余白付与（進捗の検査には無関係なので寸法だけ再現する）
@@ -94,6 +100,7 @@ function createScenario({ ambiguous, horizontalConfidence, withLogger }) {
         findOcrOutlierInkBands: () => [],
         // 罫線・枠線の除去（長い直線が無ければ無変更）。この検査では常に無変更にする
         removeOcrRuleLines: (canvas) => canvas,
+        findOcrIllustrationLayout: () => null,
         fillOcrCanvasBands: (canvas) => canvas,
         padOcrCanvas: (canvas, insets) => ({
             kind: canvas.kind,
@@ -121,6 +128,7 @@ function createScenario({ ambiguous, horizontalConfidence, withLogger }) {
         }),
         buildTextFromBlocks: (blocks) => `text:${blocks.tag}`,
         pruneOcrLineInsertions: () => 0,
+        pruneOcrConsensusInsertions: () => 0,
         fuseOcrSymbols: () => 0,
         protectOcrSymbolsFromWholeSwap: () => 0,
         OCR_FUSION_TRIGGER_GLYPH_PX: 18,
@@ -227,6 +235,15 @@ function assertMonotonic(values) {
             '唯一の認識が主経路として目印される');
         assertMonotonic(test.displayValues);
         assert.ok(Math.abs(test.displayValues[test.displayValues.length - 1] - test.share) < 1e-9);
+    }
+
+    {
+        const test = createScenario({
+            ambiguous: false, horizontalConfidence: 53, verticalConfidence: 45, emptyAuto: true
+        });
+        const result = await test.run;
+        assert.ok(test.recognizeCalls.filter(call => call.kind === 'gray').length >= 2);
+        assert.equal(result.text, 'text:h-full', 'AUTOの結果が空なら確信度95でも本文を消さない');
     }
 
     // --- 表示のみの変更であること: logger の有無で認識結果・認識回数が変わらない ---
