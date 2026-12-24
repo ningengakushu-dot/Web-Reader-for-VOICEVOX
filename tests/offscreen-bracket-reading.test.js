@@ -1,13 +1,7 @@
-// 括弧が作る不自然な間を取り除く判定（offscreen.js）の検査。
-//
-// 括弧は読まれないが、開き・閉じの両方が「間」を作り、直後の助詞を別のアクセント句へ
-// 切り離す。外してよいかは文字の並びからは決められない（実測: 「彼は「ええ」と言った」を
-// 外すと助詞の「は」が吸収されて カレ/ハエエト になる）。そのためエンジンに両方の読みを
-// 尋ね、音素列と語の切れ目が変わらないときだけ外す。
-//
+// 開き括弧の間を残し、読みが同じ場合だけ閉じ括弧を外す。
 // 疑似エンジンの応答は実エンジンと同じ形（consonant / vowel / accent / pause_mora）で作る。
 // カナだけを持つ応答では、無声化（ス su → sU）の退行を検出できないため。
-// 読みの値は実エンジン（speaker 1）で測った結果をそのまま写している。
+// 音素や句境界が変化する場合も擬似応答で検査する。
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -128,11 +122,20 @@ async function decide(text, originalSpec, candidateSpec) {
     // --- 候補の作り方 ---
     {
         assert.equal(bracketFreeCandidate('括弧のない文です。'), null, '外すものが無ければ問い合わせない');
-        assert.equal(bracketFreeCandidate('彼は「はい」と答えた。'), '彼ははいと答えた。');
+        assert.equal(bracketFreeCandidate('彼は「はい」と答えた。'), '彼は、はいと答えた。');
         assert.equal(bracketFreeCandidate('【重要】明日は休みです。'), '重要明日は休みです。');
-        assert.equal(bracketFreeCandidate('本（『こころ』）を読む。'), '本こころを読む。');
+        assert.equal(bracketFreeCandidate('本（『こころ』）を読む。'), '本、こころを読む。');
+        assert.equal(bracketFreeCandidate('用語 （補足）です'), '用語、補足です');
+        assert.equal(bracketFreeCandidate('次は、 「例」です'), '次は、例です');
+        assert.equal(bracketFreeCandidate('次は「例（補足）」です'), '次は、例、補足です');
+        assert.equal(bracketFreeCandidate('名前(例)と項目【詳細】'), '名前、例と項目、詳細');
+        assert.equal(bracketFreeCandidate('先頭。『引用』です'), '先頭。引用です');
+        assert.equal(bracketFreeCandidate('空（）です'), '空です');
+        assert.equal(bracketFreeCandidate('説明（'), '説明');
+        assert.equal(bracketFreeCandidate('段落。\n 「台詞」'), '段落。\n台詞');
+        assert.equal(bracketFreeCandidate('例［補足］と語〈説明〉'), '例、補足と語、説明');
         // 閉じと開きが隣り合う所は、外すと2つの引用が地続きになる。音素列は変わらず
-        // エンジンには区別できないので、ここだけ読点1つを残す
+        // エンジンには区別できないので、読点1つを残す
         assert.equal(bracketFreeCandidate('「はい」「いいえ」から'), 'はい、いいえから');
         assert.equal(bracketFreeCandidate('「はい」 「いいえ」から'), 'はい、いいえから');
     }
@@ -155,9 +158,9 @@ async function decide(text, originalSpec, candidateSpec) {
     {
         audioQueryCalls = [];
         assert.equal(
-            await decide('彼は「はい」と答えた。', 'カレワ、ハイ、ト、コタエタ', 'カレワ/ハイト/コタエタ'),
+            await decide('彼は「はい」と答えた。', 'カレワ、ハイ、ト、コタエタ', 'カレワ、ハイト/コタエタ'),
             '外す', '助詞が元の句へ戻るだけなら括弧を外す');
-        assert.deepEqual(audioQueryCalls, ['彼ははいと答えた。'], '追加の問い合わせは1回だけ');
+        assert.deepEqual(audioQueryCalls, ['彼は、はいと答えた。'], '追加の問い合わせは1回だけ');
     }
 
     // --- 音素が変わるなら元のまま ---
@@ -197,7 +200,7 @@ async function decide(text, originalSpec, candidateSpec) {
 
     // --- 追加の問い合わせが失敗しても、読み上げは元のまま続く ---
     {
-        failOnTexts = new Set(['彼ははいと答えた。']);
+        failOnTexts = new Set(['彼は、はいと答えた。']);
         const original = makeQuery('彼は「はい」と答えた。');
         const chosen = await preferBracketFreeQuery('彼は「はい」と答えた。', 1, original);
         assert.equal(chosen, original, '判定に失敗したら元のクエリを使う（読みを壊さない側に倒す）');
@@ -207,18 +210,18 @@ async function decide(text, originalSpec, candidateSpec) {
     // --- 合成まで通して、選ばれた側が実際に送られる ---
     {
         READINGS.set('彼は「はい」と答えた。', 'カレワ、ハイ、ト、コタエタ');
-        READINGS.set('彼ははいと答えた。', 'カレワ/ハイト/コタエタ');
+        READINGS.set('彼は、はいと答えた。', 'カレワ、ハイト/コタエタ');
         synthesisBodies = [];
         await generateVoiceBlob('彼は「はい」と答えた。', SETTINGS);
         assert.equal(synthesisBodies.length, 1);
-        assert.equal(synthesisBodies[0].kana, 'カレワ/ハイト/コタエタ',
+        assert.equal(synthesisBodies[0].kana, 'カレワ、ハイト/コタエタ',
             '括弧を外した側のクエリが合成へ渡る');
-        assert.ok(synthesisBodies[0].accent_phrases.every((p) => !p.pause_mora),
-            '間が取り除かれている');
+        assert.deepEqual(synthesisBodies[0].accent_phrases.map((p) => !!p.pause_mora), [true, false, false],
+            '開きの間だけが残る');
         assert.equal(synthesisBodies[0].speedScale, 1, '設定は選ばれたクエリに載る');
 
         READINGS.set('彼は「ええ」と言った。', 'カレワ、エエ、ト、イッタ');
-        READINGS.set('彼はええと言った。', 'カレ/ハエエトイッタ');
+        READINGS.set('彼は、ええと言った。', 'カレ/ハエエトイッタ');
         synthesisBodies = [];
         await generateVoiceBlob('彼は「ええ」と言った。', SETTINGS);
         assert.equal(synthesisBodies[0].kana, 'カレワ、エエ、ト、イッタ',
