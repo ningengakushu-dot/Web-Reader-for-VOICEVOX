@@ -58,6 +58,7 @@ class MockElement {
 }
 
 const ids = [
+    'reader-toggle', 'reader-status',
     'speaker-select', 'save-btn', 'reset-btn', 'status-msg', 'loader',
     'iconLeftClick-select', 'edit-shortcuts', 'reading-key', 'capture-key',
     'iconRightClick-select', 'icon-styles', 'dot-palette', 'dot-color', 'dot-presets', 'iconStyle-preview', 'iconStyle-hint-character',

@@ -26,20 +26,17 @@ assert.match(connectionBody, /if \(chrome\.runtime\.lastError\) return;/,
   '更新直後などのruntime.lastErrorは初期接続確認で静かに処理する');
 
 const reviewUrl = 'https://chromewebstore.google.com/detail/web-reader-for-voicevox/ilcfondcjhaalpcghnhcejioopcbhhla/reviews';
-const reviewUrlLiteral = /const storeUrl = ("[^"\r\n]+");/.exec(source);
-assert.ok(reviewUrlLiteral, 'レビューページのURL定義がある');
-assert.equal(new URL(JSON.parse(reviewUrlLiteral[1])).href, reviewUrl,
-  '公開済み拡張機能のレビューページを正確なURLで開く');
-assert.ok(!source.includes('detail/web-reader-for-voicevox/${chrome.runtime.id}'),
-  '開発者モードの一時的な拡張機能IDをストアURLに使用しない');
-assert.ok(source.includes('率直なご感想や評価をお寄せください。今後の改善に活用します。'),
-  '中立的なレビュー案内を表示する');
-assert.ok(source.includes('評価する'), '中立的なボタン文言を表示する');
+const optionsHtml = fs.readFileSync(path.join(__dirname, '..', 'options.html'), 'utf8');
+const reviewHref = /<a id="store-review" href="([^"]+)"/.exec(optionsHtml)?.[1];
+assert.equal(reviewHref, reviewUrl, '評価へのリンクは公開済みのレビューURLに限定する');
+assert.doesNotMatch(source, /btn-rate|showUpdateNoticeModal/);
 assert.doesNotMatch(source, /(?:星\s*5|5\s*つ星|★\s*5)/,
   '特定の高評価を促す文言を含めない');
 
 const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'manifest.json'), 'utf8'));
-const optionsHtml = fs.readFileSync(path.join(__dirname, '..', 'options.html'), 'utf8');
+
+assert.doesNotMatch(optionsHtml, /reader-privacy|reader-accept|同意/);
+assert.ok(optionsHtml.indexOf('id="reader-toggle"') > optionsHtml.indexOf('<footer>'));
 assert.ok(optionsHtml.includes(`Web Reader for VOICEVOX v${manifest.version}`),
   'オプション画面の表示バージョンをmanifestと一致させる');
 console.log('expected user actions and store feedback link: PASSED');

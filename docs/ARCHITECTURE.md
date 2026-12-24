@@ -8,7 +8,7 @@
 |---|---|---|
 | Service Worker | `background-entry.js` → `validation-utils.js` → `background-security.js` → `constants.js` → `background-bootstrap.js` → `background-content-scripts.js` → `background-playback.js` → `background-runtime.js` → `background-speech.js` | メッセージ受付、権限境界、VOICEVOX 呼び出し、offscreen 管理、タブ間状態、画面キャプチャ、Content Script 再注入 |
 | Content Script | `content-guard.js` → `dom-text.js` → `content-common.js` → `content-indicator.js` → `content-reading.js` → `content-notice.js` → `content-ocr.js` → `content-entry.js` | 選択テキスト・範囲抽出、ページ内 UI、ユーザー操作受付、再注入時のライフサイクル管理 |
-| Offscreen | `constants.js`、OCR モジュール、`validation-utils.js` → `offscreen-security.js` → `offscreen-entry.js` → `offscreen-ocr.js` → `offscreen-audio.js` | 音声合成キュー・再生、OCR 実行、高コスト処理の入力境界 |
+| Offscreen | `constants.js` → `validation-utils.js` → `offscreen-security.js` → `offscreen-entry.js` → `offscreen-ocr.js` → `offscreen-streaming.js` → `offscreen-audio.js` | 音声合成キュー・再生、OCR 実行、高コスト処理の入力境界 |
 | 設定画面 | `constants.js` → `runtime-messaging.js` → `options.js` | 設定の復元・検証・保存、キャラクター取得、アイコン設定 |
 | 画面 OCR 画面 | OCR モジュール → `runtime-messaging.js` → `capture.js` | キャプチャ表示、範囲選択、OCR、認識結果の読み上げ |
 
@@ -31,23 +31,30 @@
 - `content-common.js`: 生存中インスタンスへの再注入を早期終了させる共有ガード、共通定数、Shadow DOM ホスト生成。
 - `content-indicator.js`: インジケーターの生成、見た目、ドラッグ、位置保存、再生状態表示。
 - `content-reading.js`: 選択テキスト取得、パスワード入力除外、ショートカット、Runtime Messaging、読み上げ開始/停止要求。
-- `content-notice.js`: 更新案内の取得・表示・一時非表示。
+- `content-notice.js`: 再注入時に旧版の更新案内を片付ける。
 - `content-ocr.js`: OCR 範囲選択、DOM テキスト優先抽出、画面 OCR 要求、進捗・エラー表示。
 - `content-entry.js`: `VVRadioReader` の状態初期化、bfcache 復帰、stale instance の置換、リスナーと UI の一括解放。ライフサイクルの単一管理点。
 
 manifest の `content_scripts[0].js` が production の読み込み順の正本であり、Service Worker の動的再注入も `background-content-scripts.js` を通じて同じ一覧を使用する。これにより、通常注入とフォールバック注入でファイルの欠落や順序差が生じないようにしている。
 
-右下アイコンとショートカットからの選択読み上げは、background の `dispatchToggleReading` から全フレームへ配信し、フォーカスを持つ末端フレームだけが選択テキストを取得する。親フレームから子の DOM を直接参照しないため、別オリジンや多重 iframe でも同じ経路を使える。アイコンの mousedown は既定動作を抑止し、選択範囲と子フレームのフォーカスを維持する。未選択の案内は要求元タブのトップフレームへ返し、再生中のアイコンクリックは従来どおり直接停止する。
+右下アイコンとショートカットは、Service Worker の `dispatchToggleReading` で要求元タブの状態を照合する。準備・再生中、または停止失敗後は `STOP_ALL` と同じ経路で停止する。アイドル時は全フレームへ選択取得を配信し、フォーカスを持つ末端フレームが本文を取得する。アイコンの mousedown は既定動作を抑止し、子フレームの選択範囲とフォーカスを維持する。未選択の案内はトップフレームへ返す。
+
+読み上げの受付時に Service Worker が要求 ID を採番し、準備中からタブに紐づける。既存の直列キューで前の音声の停止を待ち、要求 ID・タブ・メイン文書の宛先を `storage.session` に保存してから Offscreen へ渡す。Offscreen の開始・終了・エラーは一致する要求 ID だけを転送する。停止中・停止完了・停止失敗は Service Worker が `STOP_AUDIO` の結果から確定する。停止に失敗した要求の所有権は再試行まで保持する。トップフレームと `capture.html` は現在の要求への通知を反映し、古い応答による表示の巻き戻りを防ぐ。
+
+メイン文書の `pagehide` は送信元の文書 ID を照合して停止する。離脱通知が失われた場合は、新しいメイン文書の初期化通知で古い文書の要求を停止する。タブの削除とメイン URL が変わる遷移も停止の契機になる。iframe の遷移でも発生する URL 変更なしのタブ読み込み通知は音声停止に使わない。
+
+Offscreen は音声要求を受け取ると寿命監視用のポートを開く。Service Worker はポート切断時に対象の Offscreen 文書が消えたことを Chrome のコンテキスト一覧で確認し、現行の要求だけを終了する。Worker の再起動後は Offscreen が監視ポートを再接続し、再生先は `storage.session` から復元する。明示停止中に文書が破棄された場合は、対象文書が消えた時点で停止完了とする。
 
 `tests/content-source.js` は責務別 Content Script を VM テスト向けに同じ順序で連結するテスト補助であり、拡張機能には同梱しない。旧 `content.js` は production・提出物ともに使用しない。
 
 ## Offscreen の責務分割
 
 - `offscreen-entry.js`: 共有状態の初期化と background からのメッセージ受付。
-- `offscreen-ocr.js`: OCR 要求の直列化、進捗通知、ワーカー寿命、範囲認識。
+- `offscreen-ocr.js` は同梱の OCR コードを必要時に読み込み、要求を直列化し、進捗とワーカー寿命を管理する。
+- `offscreen-streaming.js` は対応機能の判定、PCM の検証と再生、取り消し、通常方式への切り替えを担当する。
 - `offscreen-audio.js`: 合成キュー、先読み、VOICEVOX API、再生、停止、世代トークンによる stale 処理破棄。
 
-`offscreen.js` も既存回帰テスト互換用の生成バンドルで、実際の `offscreen.html` は上記3ファイルを順に読み込む。`node tools/sync-offscreen-bundle.mjs` と `architecture-contract` CI で一致を固定している。
+`offscreen.js` も既存回帰テスト互換用の生成バンドルで、実際の `offscreen.html` は上記4ファイルを順に読み込む。`node tools/sync-offscreen-bundle.mjs` と `architecture-contract` CI で一致を固定している。
 
 ## 共通モジュール
 
@@ -90,3 +97,9 @@ Chrome Web Store 提出物は `tools/pack.ps1` の許可リスト方式で生成
 主要な大規模実行ファイルの責務分割は完了している。以降はファイル行数だけを目的に細分化せず、変更頻度・テスト容易性・実測した性能ボトルネックに根拠がある場合だけ追加の境界を導入する。
 
 性能改善は構造整理と同じ変更に混ぜず、ベンチマークで変更前後を比較できるものから独立して行う。特に OCR 認識回数・画像前処理・読み上げ分割を性能だけを理由に削減しない。
+
+## 1.4.7 のデータ取り扱いと競合対策
+
+読み上げと画面取得は標準でオン。旧候補版で明示的に拒否した場合はオフを維持し、設定画面からのみ切り替えられる。メニュー、ショートカット、アイコン、範囲選択、音声キューの入口で確認する。オフにした時は音声、認識、受け渡し画像を破棄する。PDF 等で別タブを使うときは Service Worker が画像の保存・照合・取得・削除を直列化する。取得できるのは同じ ID の capture.html だけで、ページ名と URL は受け渡さない。
+
+自動再生の権利は全タブで一つ。範囲指定時に BEGIN_REGION で要求番号を確保し、DOM 抽出中から OCR 完了まで同じ番号で照合する。本文を保存せず、タブ・文書・番号を session に記録する。新しい読み上げ、停止、選び直し、元文書の破棄で無効化する。画像の受け渡しと音声の制御は別のキューを使う。

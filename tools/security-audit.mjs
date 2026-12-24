@@ -27,6 +27,15 @@ const manifestContentScripts = manifest.content_scripts?.[0]?.js || [];
 if (JSON.stringify(manifestContentScripts) !== JSON.stringify(expectedContentScripts)) {
     fail('content scripts are not loaded in the reviewed order');
 } else ok('content scripts use the reviewed order');
+const hosts = ['<all_urls>', 'http://127.0.0.1:50021/*'];
+const [content] = manifest.content_scripts;
+if (JSON.stringify([...manifest.host_permissions].sort()) !== JSON.stringify(hosts)
+    || manifest.optional_host_permissions?.length || manifest.optional_permissions?.length
+    || manifest.content_scripts.length !== 1 || JSON.stringify(content.matches) !== '["<all_urls>"]'
+    || content.world && content.world !== 'ISOLATED' || content.run_at !== 'document_idle'
+    || content.all_frames !== true || content.match_origin_as_fallback !== true) {
+    fail('unreviewed host permissions or content script scope');
+} else ok('host permissions and isolated content script scope');
 const expectedPermissions = ['activeTab', 'scripting', 'storage', 'contextMenus', 'offscreen'].sort();
 if (JSON.stringify([...(manifest.permissions || [])].sort()) !== JSON.stringify(expectedPermissions)) {
     fail(`unexpected extension permissions: ${(manifest.permissions || []).join(', ')}`);
@@ -36,7 +45,7 @@ if ((manifest.web_accessible_resources || []).some((entry) =>
     fail('unexpected web-accessible resource');
 }
 const csp = manifest.content_security_policy?.extension_pages || '';
-if (!/^script-src 'self' 'wasm-unsafe-eval'; object-src 'self'$/.test(csp)) fail(`unexpected extension CSP: ${csp}`); else ok('strict extension CSP');
+if (csp !== "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'; connect-src 'self' data: blob: http://127.0.0.1:50021") fail(`unexpected extension CSP: ${csp}`); else ok('strict extension CSP');
 
 const firstPartyJs = fs.readdirSync(root).filter((f) => f.endsWith('.js'));
 const contentRuntimeFiles = manifestContentScripts.filter((file) =>
@@ -53,7 +62,7 @@ const optionsSource = read('options.js');
 const constantsSource = read('constants.js');
 if (!/String\(active\.type\)\.toLowerCase\(\) === "password"/.test(contentSource)) fail('password input exclusion is missing');
 try {
-    const literal = /const storeUrl = ("[^"\r\n]+");/.exec(contentSource)?.[1];
+    const literal = /id="store-review" href=("[^"\r\n]+")/.exec(read('options.html'))?.[1];
     const url = new URL(JSON.parse(literal));
     if (url.href !== 'https://chromewebstore.google.com/detail/web-reader-for-voicevox/ilcfondcjhaalpcghnhcejioopcbhhla/reviews') {
         fail('store URL must use the exact published review page');
@@ -61,7 +70,7 @@ try {
 } catch {
     fail('store URL definition is missing or invalid');
 }
-if (/高評価（★5）|高評価する/.test(contentSource)) fail('review UI must not demand a specific rating');
+if (/高評価（★5）|高評価する/.test(contentSource + read('options.html'))) fail('review UI must not demand a specific rating');
 const captureSource = read('capture.js');
 if (!/if \(ocrInProgress\) terminateWorkers\(\)/.test(captureSource)) fail('capture OCR concurrency guard is missing');
 if (!/importScripts\("background-content-scripts\.js"\)/.test(backgroundEntrySource)
@@ -91,7 +100,7 @@ for (const file of firstPartyJs) {
     }
     for (const match of src.matchAll(/https?:\/\/[^"'`\s)]+/g)) {
         const url = match[0];
-        const allowed = url.startsWith('http://127.0.0.1:50021')
+        const allowed = /^http:\/\/127\.0\.0\.1:50021(?:\/|$)/.test(url)
             || url.startsWith('https://chromewebstore.google.com/')
             || url.startsWith('https://voicevox.hiroshiba.jp/')
             || url.startsWith('https://github.com/');

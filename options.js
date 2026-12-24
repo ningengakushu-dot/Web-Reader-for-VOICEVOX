@@ -55,6 +55,7 @@ document.addEventListener('DOMContentLoaded', () => {
     refreshShortcuts();
 
     const iconRightClickSelect = document.getElementById('iconRightClick-select');
+    const synthesisModeSelect = document.getElementById('synthesisMode-select');
     const dotPalette = document.getElementById('dot-palette');
     const dotColor = document.getElementById('dot-color');
     const dotPresets = document.getElementById('dot-presets');
@@ -176,7 +177,7 @@ document.addEventListener('DOMContentLoaded', () => {
         // 保存済み設定の復元はエンジンの起動状態に依存しない。
         // キャラクター一覧の取得失敗でスライダーやアイコン設定まで初期化されないよう、
         // storage の読み出しを先に済ませてから一覧の取得を試みる。
-        const storageKeys = ['speakerId', 'iconLeftClickAction', 'iconRightClickAction', 'iconStyle', 'dotColor',
+        const storageKeys = ['speakerId', 'synthesisMode', 'iconLeftClickAction', 'iconRightClickAction', 'iconStyle', 'dotColor',
             CHARACTER_ICON_STORAGE_KEY, CUSTOM_ICON_STORAGE_KEY, ...sliders.map(s => s.key)];
         let result = {};
         try {
@@ -197,6 +198,7 @@ document.addEventListener('DOMContentLoaded', () => {
             // 既定は「画面OCR読み上げを開始」（content.js 側の既定値と揃える）
             iconLeftClickSelect.value = actionValue(result.iconLeftClickAction, 'reading');
             iconRightClickSelect.value = actionValue(result.iconRightClickAction, 'capture');
+            if (synthesisModeSelect) synthesisModeSelect.value = result.synthesisMode === 'auto' ? 'auto' : 'normal';
 
             dotColor.value = typeof result.dotColor === 'string' && /^#[0-9a-f]{6}$/i.test(result.dotColor)
                 ? result.dotColor : colors[0][1];
@@ -673,18 +675,21 @@ document.addEventListener('DOMContentLoaded', () => {
 
     saveBtn.addEventListener('click', async () => {
         const speakerId = parseInt(speakerSelect.value, 10);
+        const synthesisMode = synthesisModeSelect?.value === 'auto' ? 'auto' : 'normal';
         if (isNaN(speakerId)) {
+            // ENGINEが停止中でも、次の読み上げに適用する方式だけは変更・保存できる。
+            // speakerIdを推測して既存の話者選択を上書きしない。
             try {
-                await chrome.storage.local.set({ ...clickSettings(), dotColor: dotColor.value,
+                await chrome.storage.local.set({ synthesisMode, ...clickSettings(), dotColor: dotColor.value,
                     ...(selectedIconStyle() === 'dot' ? { iconStyle: 'dot' } : {}) });
-                showStatus('クリック操作と円の色を保存しました。', 'success');
+                showStatus('音声合成方式、クリック操作、円の色を保存しました。', 'success');
             } catch {
                 showStatus('クリック操作の保存に失敗しました。', 'error');
             }
             return;
         }
 
-        const settings = { speakerId };
+        const settings = { speakerId, synthesisMode };
         for (const s of sliders) {
             const val = clampSliderValue(s.slider, s.slider.value, s.defaultVal);
             settings[s.key] = val;
@@ -751,6 +756,29 @@ document.addEventListener('DOMContentLoaded', () => {
         saveBtn.disabled = show;
     }
 
+    const toggle = document.getElementById('reader-toggle');
+    const readerStatus = document.getElementById('reader-status');
+    let enabled;
+    function reflectReaderState(value) {
+        enabled = value;
+        toggle.textContent = enabled ? '読み上げと画面取得をオフにする' : '読み上げと画面取得をオンにする';
+        toggle.hidden = false;
+        readerStatus.textContent = '';
+    }
+    toggle.addEventListener('click', async () => {
+        const allowed = !enabled;
+        toggle.disabled = true;
+        const result = await runtimeMessaging.requestOrNull({ type: 'SET_READER_ENABLED', allowed });
+        if (result?.success) reflectReaderState(allowed);
+        else readerStatus.textContent = '設定を変更できませんでした。';
+        toggle.disabled = false;
+    });
+    chrome.storage.local.get(['readerEnabled', 'readerConsentVersion']).then(data => {
+        if (enabled === undefined) reflectReaderState(data.readerEnabled ?? (data.readerConsentVersion !== 0));
+    }).catch(() => { readerStatus.textContent = '設定を読み込めませんでした。'; });
+    chrome.storage.onChanged?.addListener((changes, area) => {
+        if (area === 'local' && changes.readerEnabled) reflectReaderState(changes.readerEnabled.newValue !== false);
+    });
     initEnginePanel();
     init();
 });

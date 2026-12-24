@@ -8,7 +8,7 @@
 (() => {
     // これ未満（表示px）のドラッグはクリック操作とみなして無視する
     const MIN_SELECTION_SIZE = 12;
-    const CAPTURE_MAX_AGE_MS = 5 * 60 * 1000;
+    let revoked = false;
 
     const image = document.getElementById("capture-image");
     const container = document.getElementById("capture-container");
@@ -21,10 +21,10 @@
     const stopBtn = document.getElementById("stop-btn");
     const playbackStatus = document.getElementById("playback-status");
     const banner = document.getElementById("banner");
-    const sourceInfo = document.getElementById("source-info");
 
     // OCRの世代トークン。実行中に新しい選択が行われた場合、古い結果を破棄する。
     let ocrGeneration = 0;
+    let hasGrid = false;
 
     const sendRuntimeMessage = globalThis.VVRadioRuntimeMessaging?.send || ((message, callback) => {
         // 単体実行・更新直後など共有アダプターが無い場合も従来どおり安全に失敗させる。
@@ -52,12 +52,38 @@
     const getWorker = workers.get;
     // ワーカーを破棄する（ページ離脱時・認識タイムアウト時）。
     const terminateWorkers = workers.terminate;
+    let workerIdleTimer = null;
+
+    function cancelWorkerIdleRelease() {
+        if (workerIdleTimer !== null) clearTimeout(workerIdleTimer);
+        workerIdleTimer = null;
+    }
+
+    function scheduleWorkerIdleRelease() {
+        cancelWorkerIdleRelease();
+        // キャプチャタブを開いたままでも、連続認識が終わったら学習データを解放する。
+        workerIdleTimer = setTimeout(() => {
+            workerIdleTimer = null;
+            terminateWorkers();
+        }, OCR_WORKER_IDLE_RELEASE_MS);
+    }
 
     // --- 初期化 ---
 
     document.addEventListener("DOMContentLoaded", () => {
         loadCapture();
         checkVoicevoxConnection();
+    });
+
+    chrome.storage.onChanged.addListener((changes, area) => {
+        if (area !== "local" || !changes.readerEnabled || changes.readerEnabled.newValue !== false) return;
+        revoked = true;
+        ocrGeneration++;
+        terminateWorkers();
+        image.removeAttribute("src");
+        resultText.value = "";
+        speakBtn.disabled = ocrAllBtn.disabled = true;
+        showBanner("読み上げがオフになったため、画像と認識結果を消去しました。");
     });
 
     // background が保存したキャプチャ画像を storage.session から読み込む
@@ -69,22 +95,9 @@
         }
 
         try {
-            const stored = await chrome.storage.session.get(CAPTURE_STORAGE_KEY);
-            const capture = stored[CAPTURE_STORAGE_KEY];
-            if (!capture || !capture.dataUrl) {
-                showBanner("キャプチャ画像が見つかりません（このタブの再読み込み、またはブラウザの再起動で破棄されています）。元のページからもう一度実行してください。");
-                return;
-            }
-            const createdAt = Number(capture.createdAt);
-            if (!Number.isFinite(createdAt) || Date.now() - createdAt > CAPTURE_MAX_AGE_MS) {
-                await chrome.storage.session.remove(CAPTURE_STORAGE_KEY).catch(() => {});
-                showBanner("キャプチャ情報の有効期限が切れました。元のページからもう一度実行してください。");
-                return;
-            }
-            // 固定キーは常に最新のキャプチャで上書きされるため、このタブが対象とする
-            // captureId と一致しない場合（古いタブの再読み込み等）は明示的に案内する。
-            if (capture.captureId !== captureId) {
-                showBanner("このタブのキャプチャは新しいキャプチャで置き換えられたため表示できません。元のページからもう一度実行してください。");
+            const capture = await chrome.runtime.sendMessage({ type: "TAKE_CAPTURE", captureId });
+            if (revoked || !capture?.success || !capture.dataUrl) {
+                showBanner("キャプチャを取得できません。元のページからもう一度実行してください。");
                 return;
             }
 
@@ -94,19 +107,9 @@
                 getWorker("jpn").catch((err) => {
                     showBanner(`文字認識エンジンの初期化に失敗しました: ${err.message}`);
                 });
+                if (!ocrInProgress) scheduleWorkerIdleRelease();
             }, { once: true });
             image.src = capture.dataUrl;
-            // 画像はこのタブが保持したので、セッションストレージからは直ちに消す。
-            // 画面全体のスクリーンショットを、必要が無くなった後もブラウザ終了まで
-            // 残しておかないため（このタブを再読み込みすると失われるが、
-            // 元のページから実行し直せば取り直せる）。
-            chrome.storage.session.remove(CAPTURE_STORAGE_KEY).catch(() => {});
-
-            const source = capture.sourceTitle || capture.sourceUrl;
-            if (source) {
-                sourceInfo.textContent = `取得元: ${source}`;
-                sourceInfo.title = capture.sourceUrl || "";
-            }
         } catch (err) {
             showBanner(`キャプチャ画像の読み込みに失敗しました: ${err.message}`);
         }
@@ -128,7 +131,10 @@
     }
 
     // ページを離れるときにワーカーを破棄する
-    window.addEventListener("pagehide", terminateWorkers);
+    window.addEventListener("pagehide", () => {
+        cancelWorkerIdleRelease();
+        terminateWorkers();
+    });
 
     // --- 範囲選択（ドラッグ） ---
 
@@ -225,6 +231,7 @@
         const canvas = cropToOcrCanvas(image, sx, sy, sw, sh);
 
         const generation = ++ocrGeneration;
+        cancelWorkerIdleRelease();
         // Tesseractワーカーは同一ワーカー上の並行recognizeに対応しないため、
         // 新しい選択を優先するときは前のワーカーを破棄して競合を防ぐ。
         if (ocrInProgress) terminateWorkers();
@@ -245,12 +252,13 @@
             // 実行中に新しい選択が始まっていたら、この結果は破棄する
             if (generation !== ocrGeneration) return;
 
-            const text = normalizeOcrText(data.text);
+            const text = data.cells ? gridSpeechText(data.cells) : normalizeOcrText(data.text);
             if (!text) {
                 setOcrStatus("文字を認識できませんでした。範囲を変えてお試しください。", true);
                 return;
             }
 
+            hasGrid = !!data.cells;
             resultText.value = text;
             setOcrStatus(`認識が完了しました（信頼度: ${Math.round(data.confidence)}%）`);
         } catch (err) {
@@ -262,6 +270,7 @@
         } finally {
             if (generation === ocrGeneration) {
                 ocrInProgress = false;
+                scheduleWorkerIdleRelease();
                 ocrProgress.hidden = true;
             }
         }
@@ -273,17 +282,29 @@
     }
 
     // --- 読み上げ ---
+    let playbackRequestId;
+    let playbackRevision = 0;
+    let pendingStop;
+
+    sendRuntimeMessage({ type: "PLAYBACK_PAGE_READY" }, () => { void chrome.runtime.lastError; });
+    window.addEventListener("pagehide", () => {
+        sendRuntimeMessage({ type: "PLAYBACK_PAGE_HIDDEN" }, () => { void chrome.runtime.lastError; });
+    });
 
     speakBtn.addEventListener("click", () => {
-        const text = cleanForSpeech(resultText.value);
+        const text = hasGrid ? resultText.value.split("\n").map(cleanForSpeech).join("\n").trim()
+            : cleanForSpeech(resultText.value);
         if (!text) {
             setPlaybackStatus("読み上げるテキストがありません。", "error");
             return;
         }
 
+        const revision = ++playbackRevision;
         const sent = sendRuntimeMessage({ type: "GENERATE_VOICE", text }, (response) => {
-            if (chrome.runtime.lastError || !response || !response.success) {
-                const reason = chrome.runtime.lastError?.message || response?.error || "応答なし";
+            const lastError = chrome.runtime.lastError;
+            if (revision !== playbackRevision || response?.reported) return;
+            if (lastError || !response?.success) {
+                const reason = lastError?.message || response?.error || "応答なし";
                 setPlaybackStatus(`読み上げの開始に失敗しました: ${reason}`, "error");
             }
         });
@@ -291,42 +312,89 @@
     });
 
     stopBtn.addEventListener("click", () => {
-        const sent = sendRuntimeMessage({ type: "STOP_ALL" }, () => { void chrome.runtime.lastError; });
-        setPlayingState(false);
-        setPlaybackStatus(sent ? "停止しました。" : "拡張機能が更新されました。このタブを再読み込みしてください。",
-            sent ? "" : "error");
-    });
-
-    // background から転送される再生状態（target:'tab'）を反映する。
-    // offscreen が全拡張ページへブロードキャストする通知（target:'background'）は
-    // background 経由の転送と二重になるため、ここでは処理しない。
-    chrome.runtime.onMessage.addListener((request, sender) => {
-        // 拡張機能内部（background）からの転送のみ扱う（他コンテキストからの偽装を排除）
-        if (sender?.id !== chrome.runtime.id) return;
-        if (!request || request.target !== "tab") return;
-
-        switch (request.type) {
-            case "PLAYBACK_STARTED":
-                setPlayingState(true);
-                setPlaybackStatus("再生中...", "playing");
-                break;
-            case "PLAYBACK_ENDED":
-                setPlayingState(false);
-                setPlaybackStatus("再生が完了しました。");
-                break;
-            case "PLAYBACK_STOPPED":
-                setPlayingState(false);
+        playbackRevision++;
+        const stop = {};
+        pendingStop = stop;
+        showPlaybackStopping();
+        const sent = sendRuntimeMessage({ type: "STOP_ALL" }, (response) => {
+            const lastError = chrome.runtime.lastError;
+            if (pendingStop !== stop) return;
+            pendingStop = undefined;
+            if (lastError || !response?.success) {
+                showPlaybackStopFailure(lastError?.message || response?.error || "応答なし");
+            } else {
+                stopBtn.disabled = true;
+                speakBtn.disabled = false;
                 setPlaybackStatus("停止しました。");
-                break;
-            case "PLAYBACK_ERROR":
-                setPlayingState(false);
-                setPlaybackStatus(`再生エラー: ${request.error || "不明なエラー"}`, "error");
-                break;
+            }
+        });
+        if (!sent) {
+            pendingStop = undefined;
+            showPlaybackStopFailure("拡張機能が更新されました。このタブを再読み込みしてください。");
         }
     });
 
-    function setPlayingState(playing) {
-        stopBtn.disabled = !playing;
+    // 宛先と読み上げ要求を照合した Service Worker の通知だけを反映する。
+    chrome.runtime.onMessage.addListener((request, sender) => {
+        if (sender?.id !== chrome.runtime.id) return;
+        if (!request || request.target !== "tab" || !request.type?.startsWith("PLAYBACK_")) return;
+        if (request.type === "PLAYBACK_PREPARING") {
+            playbackRequestId = request.requestId;
+        } else if (playbackRequestId != null && request.requestId !== playbackRequestId) {
+            return;
+        }
+        playbackRevision++;
+        if (request.type !== "PLAYBACK_STOPPING") pendingStop = undefined;
+        speakBtn.disabled = false;
+
+        switch (request.type) {
+            case "PLAYBACK_PREPARING":
+                stopBtn.disabled = false;
+                setPlaybackStatus("読み上げを準備中...", "playing");
+                break;
+            case "PLAYBACK_STARTED":
+                stopBtn.disabled = false;
+                setPlaybackStatus("再生中...", "playing");
+                break;
+            case "PLAYBACK_STOPPING":
+                showPlaybackStopping();
+                break;
+            case "PLAYBACK_ENDED":
+                stopBtn.disabled = true;
+                setPlaybackStatus("再生が完了しました。");
+                break;
+            case "PLAYBACK_STOPPED":
+                stopBtn.disabled = true;
+                setPlaybackStatus("停止しました。");
+                break;
+            case "PLAYBACK_STOP_FAILED":
+                showPlaybackStopFailure(request.error);
+                break;
+            case "PLAYBACK_START_FAILED":
+                stopBtn.disabled = !request.oldVoiceActive;
+                setPlaybackStatus(`読み上げの開始に失敗しました: ${request.error}`, "error");
+                break;
+            case "PLAYBACK_ERROR": {
+                stopBtn.disabled = request.terminal !== false;
+                const message = `再生エラー: ${request.error || "不明なエラー"}`;
+                if (!request.alreadyReported || playbackStatus.textContent !== message) {
+                    setPlaybackStatus(message, "error");
+                }
+                break;
+            }
+        }
+    });
+
+    function showPlaybackStopping() {
+        stopBtn.disabled = true;
+        speakBtn.disabled = true;
+        setPlaybackStatus("停止中...", "playing");
+    }
+
+    function showPlaybackStopFailure(reason) {
+        stopBtn.disabled = false;
+        speakBtn.disabled = false;
+        setPlaybackStatus(`停止できませんでした: ${reason} 停止ボタンで再試行できます。`, "error");
     }
 
     function setPlaybackStatus(message, state = "") {

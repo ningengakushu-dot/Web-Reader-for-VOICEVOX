@@ -761,3 +761,9 @@ footer code {
     border-radius: 4px;
     user-select: all;
 }
+
+#reader-status:empty { display: none; }
+@media (max-width: 520px) {
+    body { padding: 8px; }
+    .container { padding: 16px; min-width: 0; }
+}

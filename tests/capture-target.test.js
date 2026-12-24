@@ -33,8 +33,10 @@ function harness(hooks = {}) {
             this.events.onUpdated.emit(11, { status: 'loading' }, this.tab);
         }
     };
+    let nextId = 0;
     const chrome = {
         runtime: {
+            openOptionsPage: async () => { h.optionsOpened = true; },
             id: 'ext-id', getURL: file => `chrome-extension://ext-id/${file}`,
             getManifest: () => JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8')),
             onInstalled: event(), onMessage: { addListener(fn) { receive = fn; } },
@@ -59,11 +61,11 @@ function harness(hooks = {}) {
             setBadgeBackgroundColor: async () => {}, setTitle: async () => {}
         },
         storage: {
-            local: { get: async () => ({}), set: async () => {}, remove: async () => {} },
+            local: { get: async () => ({ readerEnabled: !hooks.denied }), set: async () => {}, remove: async () => {} },
             session: {
                 get: async key => ({ [key]: h.session[key] }),
                 set: async value => { Object.assign(h.session, value); await hooks.store?.(h); },
-                remove: async key => { delete h.session[key]; }
+                remove: async key => { await hooks.remove?.(key); delete h.session[key]; }
             }
         },
         tabs: {
@@ -84,7 +86,7 @@ function harness(hooks = {}) {
     };
     const ctx = vm.createContext({
         chrome, console: { warn() {}, error() {}, log() {} },
-        setTimeout: () => 0, clearTimeout() {}, crypto: { randomUUID: () => 'capture-1' }
+        setTimeout: () => 0, clearTimeout() {}, crypto: { randomUUID: () => 'capture-' + ++nextId }
     });
     ctx.importScripts = (...files) => files.forEach(file =>
         vm.runInContext(fs.readFileSync(path.join(root, file), 'utf8'), ctx, { filename: file }));
@@ -94,6 +96,9 @@ function harness(hooks = {}) {
         'capture-scoped listeners must always be removed');
     h.send = () => new Promise(resolve => receive(region, {
         id: 'ext-id', tab: { ...original }, url: original.url, frameId: 0, documentId: 'document-1'
+    }, resolve));
+    h.take = captureId => new Promise(resolve => receive({ type: 'TAKE_CAPTURE', captureId }, {
+        id: 'ext-id', url: chrome.runtime.getURL('capture.html?cid=' + captureId)
     }, resolve));
     h.fallback = () => ctx.startCaptureOcrInTab({ ...original });
     h.start = () => ctx.startCaptureOcr({ ...original });
@@ -110,6 +115,14 @@ async function rejectedRegion(h, expectedCaptures = 0) {
 }
 
 (async () => {
+    const denied = harness({ denied: true });
+    assert.equal((await denied.send()).success, false);
+    await denied.start();
+    await denied.fallback();
+    assert.equal(denied.optionsOpened, true);
+    assert.equal(denied.captures, 0);
+    assert.equal(denied.created.length, 0);
+    assert.equal(denied.messages.length, 0);
     const valid = harness();
     assert.equal((await valid.send()).success, true);
     assert.equal(valid.captures, 1);
@@ -158,6 +171,31 @@ async function rejectedRegion(h, expectedCaptures = 0) {
     assert.equal(fallback.session.vv_ocr_capture.dataUrl, image);
     assert.equal(fallback.created.length, 1);
     fallback.assertReleased();
+    assert.deepEqual(Object.keys(fallback.session.vv_ocr_capture).sort(), ['captureId', 'createdAt', 'dataUrl']);
+    assert.equal((await fallback.take('wrong')).success, false);
+    assert.equal((await fallback.take('capture-1')).dataUrl, image);
+    assert.equal((await fallback.take('capture-1')).success, false);
+
+    let release, entered;
+    const blocked = new Promise(resolve => { entered = resolve; });
+    const race = harness({ remove: async key => {
+        if (key === 'vv_ocr_capture' && !release) {
+            await new Promise(resolve => { release = resolve; entered(); });
+        }
+    } });
+    await race.fallback();
+    const first = race.take('capture-1');
+    await blocked;
+    const second = race.fallback();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(race.captures, 2);
+    assert.equal(race.session.vv_ocr_capture.captureId, 'capture-1');
+    release();
+    await Promise.all([first, second]);
+    assert.equal(race.session.vv_ocr_capture.captureId, 'capture-2');
+    race.session.vv_ocr_capture.createdAt -= 301000;
+    assert.equal((await race.take('capture-2')).success, false);
+    assert.equal(race.session.vv_ocr_capture, undefined);
 
     const inactiveFallback = harness();
     inactiveFallback.tab.active = false;

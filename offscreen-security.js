@@ -23,6 +23,8 @@
         for (const [key, [min, max]] of Object.entries(ranges)) {
             result[key] = clamp(Number(source[key]), min, max, defaults[key]);
         }
+        // 未設定・不正値は従来方式へ。ストリーミングは明示的に選ばれた場合だけ有効。
+        result.synthesisMode = source.synthesisMode === 'auto' ? 'auto' : 'normal';
         return result;
     }
 
@@ -44,6 +46,10 @@
                 type: "ENQUEUE_TEXTS",
                 target: "offscreen",
                 texts,
+                requestId: typeof message.requestId === "string" && message.requestId.length <= 64
+                    ? message.requestId : undefined,
+                offscreenDocumentId: typeof message.offscreenDocumentId === "string" && message.offscreenDocumentId.length <= 64
+                    ? message.offscreenDocumentId : undefined,
                 settings: sanitizeSettings(message.settings)
             } };
         }
@@ -53,7 +59,8 @@
                 && /^data:image\/(?:png|jpeg);base64,/i.test(message.dataUrl)
                 && message.dataUrl.length <= MAX_IMAGE_DATA_URL_CHARS;
             const rectOk = isRectWithinBounds(r);
-            if (!imageOk || !rectOk || !isFiniteNumber(message.viewportWidth)
+            if (!imageOk || !rectOk || !globalThis.VVRadioValidation.isMixedRegionValid(message.mixed, r)
+                || !isFiniteNumber(message.viewportWidth)
                 || message.viewportWidth < 1 || message.viewportWidth > 100000
                 || !isNonNegativeInteger(message.tabId)) {
                 return { ok: false, error: "OCR要求が不正です" };
@@ -66,6 +73,14 @@
                 viewportWidth: message.viewportWidth,
                 tabId: message.tabId
             };
+            if (message.mixed) {
+                sanitized.mixed = {
+                    fallback: message.mixed.fallback,
+                    parts: message.mixed.parts.slice(),
+                    images: message.mixed.images.map(({ rect: { x, y, width, height } }) =>
+                        ({ rect: { x, y, width, height } }))
+                };
+            }
             // background が古い要求の結果を捨てるための通し番号（省略可・非負整数のみ通す）
             if (isNonNegativeInteger(message.requestId)) {
                 sanitized.requestId = message.requestId;

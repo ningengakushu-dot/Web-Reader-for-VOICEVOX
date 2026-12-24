@@ -20,7 +20,7 @@
     content.OCR_STALL_TIMEOUT_MS = 90000;
     content.INDICATOR_DEFAULT_TITLE = "Web Reader for VOICEVOX（左クリック: 読み上げ開始/停止、右クリック: 画面OCR読み上げ）";
 
-    // 自前UI（インジケーター・OCRオーバーレイ・更新案内）の Shadow DOM ホストを作る。
+    // 自前UI（インジケーター・OCRオーバーレイ）の Shadow DOM ホストを作る。
     // ホスト要素を通常フローに参加させず、ページ側のレイアウトや継承スタイルへ影響させない。
     content.createVvRadioUiHost = (id) => {
         const host = document.createElement("div");

@@ -15,15 +15,25 @@ function createHarness({ voiceError } = {}) {
     const pending = [];
     let backgroundListener;
     let stops = 0;
+    let playback;
     const storage = {
-        local: { get(_keys, cb) { cb?.({}); }, set(_value, cb) { cb?.(); }, remove(_key, cb) { cb?.(); } },
-        session: { async get() { return {}; }, async set() {}, async remove() {} },
+        local: { get(_keys, cb) { if (!cb && _keys.includes("readerEnabled")) return Promise.resolve({}); cb?.({}); }, set(_value, cb) { cb?.(); }, remove(_key, cb) { cb?.(); } },
+        session: {
+            async get(key) { return { [key]: playback }; },
+            async set(value) { playback = Object.values(value)[0]; },
+            async remove() { playback = undefined; }
+        },
         onChanged: { addListener() {}, removeListener() {} }
     };
     const chrome = {
         runtime: {
             id: 'test-extension', getURL: (p) => `chrome-extension://test-extension/${p}`,
             getManifest: () => manifest,
+            getContexts: async () => [{ contextType: 'OFFSCREEN_DOCUMENT' }],
+            async sendMessage(message) {
+                if (message.type === 'STOP_AUDIO') stops++;
+                return { success: true };
+            },
             onInstalled: { addListener() {} },
             onMessage: { addListener(fn) { backgroundListener = fn; } }
         },
@@ -31,7 +41,7 @@ function createHarness({ voiceError } = {}) {
         scripting: { async executeScript(target) { injections.push(target); } },
         contextMenus: { onClicked: { addListener() {} } },
         action: { onClicked: { addListener() {} } },
-        commands: { onCommand: { addListener() {} } },
+        commands: { onCommand: { addListener(fn) { this.run = fn; } } },
         tabs: {
             async sendMessage(tabId, message, options) {
                 deliveries.push({ tabId, message, options });
@@ -68,12 +78,14 @@ function createHarness({ voiceError } = {}) {
             removeEventListener(type) { documentListeners.delete(type); },
             hasFocus() { return focused; }
         };
+        const windowListeners = new Map();
         const window = {
             self: 1, top: frameId === 0 ? 1 : 2, innerWidth: 1280, innerHeight: 720,
-            addEventListener() {}, removeEventListener() {},
+            addEventListener(t, fn) { windowListeners.set(t, fn); },
+            removeEventListener(t) { windowListeners.delete(t); },
             getSelection() { return { toString: () => selected }; }
         };
-        const frame = { frameId, document, documentListeners, notices: [], responses: [] };
+        const frame = { frameId, document, documentListeners, windowListeners, notices: [], responses: [] };
         frames.push(frame);
         const frameChrome = {
             runtime: {
@@ -85,8 +97,7 @@ function createHarness({ voiceError } = {}) {
                         callback?.(voiceError ? { success: false, error: voiceError } : { success: true });
                         return;
                     }
-                    if (message.type === 'STOP_ALL') { stops++; callback?.({ success: true }); return; }
-                    if (message.type === 'CHECK_CONNECTION' || message.type === 'CLAIM_UPDATE_NOTICE') {
+                    if (message.type === 'CHECK_CONNECTION') {
                         callback?.({ success: true, shouldShow: false }); return;
                     }
                     const operation = new Promise((resolve) => {
@@ -117,7 +128,7 @@ function createHarness({ voiceError } = {}) {
         frame.reader.indicator.listeners.get('click')({ isTrusted: true, preventDefault() {} });
         await settle();
     };
-    return { addFrame, voices, injections, deliveries, click, settle, backgroundListener, get stops() { return stops; } };
+    return { shortcut: () => chrome.commands.onCommand.run("toggle-reading", { id: 7 }), addFrame, setPlaying: () => vm.runInContext('setPlaybackOwner({ tabId: 7 })', background), voices, injections, deliveries, click, settle, backgroundListener, get stops() { return stops; } };
 }
 
 (async () => {
@@ -136,10 +147,32 @@ function createHarness({ voiceError } = {}) {
     }, '更新前から開いた子フレームにもmanifestと同じ一式を事前注入する');
 
     // 再生中のアイコンはフォーカス先や選択範囲によらず停止として働く。
-    top.reader.isPlaying = true;
+    await h.setPlaying();
     await h.click(top);
     assert.equal(h.stops, 1);
     assert.equal(h.voices.length, 1);
+
+    for (const stopWithShortcut of [false, true]) {
+        const preparing = createHarness();
+        const outer = preparing.addFrame(0, { child: true });
+        const focused = preparing.addFrame(1, { selected: '準備中の本文' });
+        await preparing.click(outer);
+        await preparing.setPlaying();
+        outer.listener({ type: 'PLAYBACK_PREPARING' });
+        assert.equal(outer.reader.isPlaying, false, 'preparing does not imply audible playback');
+        if (stopWithShortcut) {
+            preparing.shortcut();
+            await new Promise(resolve => setImmediate(resolve));
+            await preparing.settle();
+        } else {
+            await preparing.click(outer);
+        }
+        assert.equal(preparing.stops, 1);
+        assert.equal(preparing.voices.length, 1, 'preparing toggle must not regenerate speech');
+        for (const frame of [outer, focused]) frame.listener({ type: 'PLAYBACK_STOPPED' });
+        await preparing.click(outer);
+        assert.equal(preparing.voices.length, 2, 'a new request can start after stop');
+    }
 
     const plain = createHarness();
     const plainTop = plain.addFrame(0, { selected: '通常ページの本文' });

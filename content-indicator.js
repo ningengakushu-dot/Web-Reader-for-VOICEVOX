@@ -9,7 +9,7 @@ content.parts.indicator = {
     // アイコンのサイズと見た目をストレージから読み込んで適用し、変更をリアルタイムに反映する
     // （content script は constants.js を読み込まないため、キー名と既定値は直値で持つ）
     applyIconAppearance() {
-        const keys = ["iconLeftClickAction", "iconRightClickAction", "iconSize", "iconStyle", "dotColor", "vv_character_icon", "vv_custom_icon"];
+        const keys = ["readerEnabled", "readerConsentVersion", "iconLeftClickAction", "iconRightClickAction", "iconSize", "iconStyle", "dotColor", "vv_character_icon", "vv_custom_icon"];
         chrome.storage.local.get(keys, (res) => {
             if (!this.active || !this.indicator || chrome.runtime.lastError) return;
             this.applyIndicatorSize(res.iconSize || 32);
@@ -21,6 +21,12 @@ content.parts.indicator = {
             // detached になった indicator を触らないよう早期に抜ける。
             if (!this.active || !this.indicator) return;
             if (namespace !== 'local') return;
+            if (changes.readerEnabled && changes.readerEnabled.newValue === false) {
+                this.regionReadGeneration++;
+                this.removeOcrOverlay();
+                this.removeOcrToast();
+                this.indicator.style.visibility = "";
+            }
 
             // サイズのリアルタイム反映
             if (changes.iconSize) {
@@ -29,7 +35,7 @@ content.parts.indicator = {
 
             // 見た目のリアルタイム反映。設定画面での保存直後に開いているページへ即反映する。
             // 画像データは storage 側にしか無いため、変更があれば毎回まとめて読み直す。
-            if (changes.iconLeftClickAction || changes.iconRightClickAction || changes.iconStyle || changes.dotColor || changes.vv_character_icon || changes.vv_custom_icon) {
+            if (changes.readerEnabled || changes.readerConsentVersion || changes.iconLeftClickAction || changes.iconRightClickAction || changes.iconStyle || changes.dotColor || changes.vv_character_icon || changes.vv_custom_icon) {
                 chrome.storage.local.get(keys, (res) => {
                     if (!this.active || !this.indicator || chrome.runtime.lastError) return;
                     this.applyIndicatorStyle(res);
@@ -65,6 +71,7 @@ content.parts.indicator = {
         el.style.backgroundImage = '';
         el.textContent = '';
         // 既定の円でも、ホバーで何のアイコンか分かるようにしておく（初回利用者向け）。
+        this.readerDisabled = !(res.readerEnabled ?? (res.readerConsentVersion !== 0));
         const labels = { reading: "読み上げ開始/停止", pause: "読み上げを一時停止/再開",
             capture: "画面OCR読み上げ", options: "オプション画面を開く" };
         const valid = value => Object.hasOwn(labels, value);
@@ -166,10 +173,13 @@ content.parts.indicator = {
     runIconAction(action) {
         try {
             if (!this.active || !chrome.runtime?.id) return;
+            if (this.readerDisabled) action = "options";
             if (action === "reading") {
                 this.requestToggleReading();
             } else if (action === "capture") {
-                this.startOcrSelection();
+                chrome.runtime.sendMessage({ type: "CANCEL_REGION" }, () => {
+                    if (this.active && !chrome.runtime.lastError) this.startOcrSelection();
+                });
             } else if (action === "pause") {
                 // 連打では再生状態が変わらなくても最後の操作だけが通知を出せる。
                 const notice = Symbol();
@@ -208,6 +218,9 @@ content.parts.indicator = {
                 cursor: grabbing; touch-action: none; user-select: none;
             }
             #vvradio-indicator:hover { opacity: 0.8; transform: scale(1.1); }
+            #vvradio-indicator.preparing, #vvradio-indicator.stopping {
+                opacity: 1; outline: 2px solid #e39e24; outline-offset: 1px;
+            }
             #vvradio-indicator.reading {
                 opacity: 1; background-color: #2eb67d; box-shadow: 0 0 15px rgba(46, 182, 125, 0.8);
                 animation: vvpulse 2s infinite;
@@ -403,8 +416,11 @@ content.parts.indicator = {
     updateUIState(state) {
         this.pendingPauseNotice = null;
         if (!this.indicator) return;
-        this.indicator.classList.remove("reading", "error");
-        if (state === 'reading') {
+        this.indicator.classList.remove("preparing", "reading", "stopping", "error");
+        this.indicator.setAttribute("aria-busy", String(state === 'preparing' || state === 'stopping'));
+        if (state === 'preparing' || state === 'stopping') {
+            this.indicator.classList.add(state);
+        } else if (state === 'reading') {
             this.indicator.classList.add("reading");
         } else if (state === 'error') {
             this.indicator.classList.add("error");

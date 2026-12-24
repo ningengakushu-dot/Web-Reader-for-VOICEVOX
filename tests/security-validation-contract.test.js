@@ -62,4 +62,23 @@ assert.strictEqual(offscreen.validate(ocrRequest({ x: 0, y: 0, width: 100000, he
 assert.strictEqual(offscreen.validate(ocrRequest({ x: 0, y: 0, width: NaN, height: 1 })).ok, false);
 assert.strictEqual(offscreen.validate(ocrRequest({ x: 0, y: 0, width: 1, height: 1 }, 100001)).ok, false);
 
+const selection = { x: 5, y: 10, width: 400, height: 280 };
+const image = { rect: { x: 30, y: 100, width: 120, height: 100 } };
+const mixed = { fallback: '本文', images: [image], parts: ['本文', ''] };
+for (const [plan, expected] of [
+    [mixed, true], [null, false], [{ ...mixed, parts: ['本文'] }, false],
+    [{ ...mixed, fallback: 'a'.repeat(200001) }, false],
+    [{ ...mixed, parts: ['a'.repeat(200000), 'b'] }, false],
+    [{ ...mixed, images: [{ ...image, alt: {} }] }, false],
+    [{ ...mixed, images: [null] }, false],
+    [{ ...mixed, images: Array(5).fill(image), parts: Array(6).fill('a') }, false],
+    ...[{ x: 0 }, { y: 0 }, { width: 380 }, { height: 200 }, { width: NaN }].map(change =>
+        [{ ...mixed, images: [{ ...image, rect: { ...image.rect, ...change } }] }, false])
+]) {
+    assert.equal(background.validateRequest({
+        type: 'CAPTURE_OCR_REGION', rect: selection, viewportWidth: 600, mixed: plan
+    }, tabSender).ok, expected);
+    assert.equal(offscreen.validate({ ...ocrRequest(selection, 600), mixed: plan }).ok, expected);
+}
+
 console.log('security validation contract: PASSED');

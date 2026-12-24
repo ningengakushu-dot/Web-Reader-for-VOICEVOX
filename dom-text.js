@@ -44,9 +44,6 @@ const DOM_TEXT_IMAGE_VS_TEXT_RATIO = 4;
 const DOM_TEXT_WORK_SLICE_MS = 12;
 const DOM_TEXT_CHAR_YIELD_STEP = 32;
 
-// 画像の代替テキストを読むのは、その画像がこの割合以上選択範囲に入っているときだけ。
-const DOM_TEXT_LABEL_MIN_INSIDE_RATIO = 0.6;
-
 // 読み上げ対象にしないタグ
 const DOM_TEXT_SKIP_TAGS = new Set([
     "SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "TITLE", "META", "LINK",
@@ -58,7 +55,7 @@ const DOM_TEXT_BLOCK_TAGS = new Set([
     "P", "DIV", "SECTION", "ARTICLE", "ASIDE", "HEADER", "FOOTER", "MAIN", "NAV",
     "H1", "H2", "H3", "H4", "H5", "H6", "LI", "TD", "TH", "TR", "DT", "DD",
     "BLOCKQUOTE", "PRE", "FIGCAPTION", "FIGURE", "FORM", "UL", "OL", "DL",
-    "TABLE", "ADDRESS", "HR", "BR"
+    "TABLE", "ADDRESS", "HR"
 ]);
 
 function workNow() {
@@ -121,14 +118,6 @@ function rectArea(r) {
 }
 
 // その要素が選択範囲に「しっかり入っている」か。
-// 代替テキストは要素全体を表す文言なので、端に少し掛かっただけで採用すると
-// 範囲外の内容を丸ごと読み上げることになる。
-function isMostlyInside(box, sel, overlap) {
-    const area = rectArea(box);
-    if (area <= 0) return false;
-    return overlap / area >= DOM_TEXT_LABEL_MIN_INSIDE_RATIO;
-}
-
 // フレームのオフセットを足して、最上位ビューポート座標へ変換する
 function offsetRect(rect, offset) {
     if (!offset || (offset.x === 0 && offset.y === 0)) return rect;
@@ -453,26 +442,39 @@ async function clipTextNode(node, sel, offset, doc, context) {
     return { text: out, lineRects };
 }
 
-// 画像は認識せず、著者が書いた代替テキストを読む。
-// alt が空文字の画像は「装飾用」と明示されたものなので読まない（HTML仕様）。
-function imageAltOf(el) {
-    if (el.tagName === "IMG") {
-        const role = el.getAttribute("role");
-        if (role === "presentation" || role === "none") return "";
-        const label = el.getAttribute("aria-label");
-        if (label && label.trim()) return label.trim();
-        // alt 属性が存在しない場合と空文字は区別する（空文字＝装飾用）
-        if (el.hasAttribute("alt")) return el.getAttribute("alt").trim();
-        return "";
+// 範囲読み上げでは表示された文字だけが対象。alt や aria-label は図の解説を
+// 含み得るため、OCR失敗時の本文にも入れず、画像の位置だけを残す。
+function addMediaUnit(out, box, sel) {
+    const x = Math.max(box.left, sel.left), y = Math.max(box.top, sel.top);
+    const width = Math.min(box.right, sel.right) - x;
+    const height = Math.min(box.bottom, sel.bottom) - y;
+    const media = width >= 36 && height >= 32 ? { x, y, width, height } : null;
+    if (media) out.units.push({ text: "", rect: box, media });
+}
+
+function mixedRegion(units) {
+    // Prefer substantial figures over small leading icons, then restore
+    // document order before splitting the surrounding paragraphs.
+    const candidates = units.filter(unit => unit.media);
+    if (!candidates.length) return undefined;
+    const selected = new Set(candidates.sort((a, b) => rectArea(b.media) - rectArea(a.media)).slice(0, 4));
+    const images = [];
+    const parts = [];
+    let start = 0;
+    for (const [i, unit] of units.entries()) {
+        if (!selected.has(unit)) continue;
+        parts.push(joinTextUnits(units.slice(start, i)));
+        images.push({ rect: unit.media });
+        start = i + 1;
     }
-    const label = el.getAttribute("aria-label");
-    return label && label.trim() ? label.trim() : "";
+    parts.push(joinTextUnits(units.slice(start)));
+    return { images, parts };
 }
 
 /**
  * 画像・フレーム・canvas など「文字として取り出せない要素」を処理する。
  *
- * 面積を out に積み、読める代替テキストがあれば単位として追加する。
+ * 面積を out に積み、画像内の文字を確認する位置を記録する。
  * 同一オリジンの iframe だけは中身をそのまま辿れるので再帰する。
  *
  * @param {Element} el
@@ -486,7 +488,7 @@ function imageAltOf(el) {
 async function collectFromMediaElement(el, sel, offset, out, win, context) {
     const box = offsetRect(el.getBoundingClientRect(), offset);
     const overlap = rectIntersectionArea(box, sel);
-    // 手前が別の要素で塞がれている画像・フレームは、面積も代替テキストも
+    // 手前が別の要素で塞がれている画像・フレームは、面積も位置も
     // 一切採用しない。ライトボックスや折りたたみの裏にある広告の文言が
     // 読み上げに混入するのを防ぐ（実機で報告された不具合の直接の原因）。
     if (overlap > 0 && !isBoxVisiblyOnTop(el, box, sel, offset, context)) return true;
@@ -519,10 +521,7 @@ async function collectFromMediaElement(el, sel, offset, out, win, context) {
         // 中身が文字かどうかは分からないので、代替テキストの有無に関わらず
         // 「文字として取り出せていない面積」として数える。
         out.opaqueArea += overlap;
-        if (isMostlyInside(box, sel, overlap)) {
-            const label = imageAltOf(el);
-            if (label) out.units.push({ text: label, rect: box, kind: "label" });
-        }
+        if (el.tagName === "CANVAS") addMediaUnit(out, box, sel);
         return true;
     }
 
@@ -535,13 +534,7 @@ async function collectFromMediaElement(el, sel, offset, out, win, context) {
             // 面積」として数える。代替テキストがあっても、それが画像の中身を
             // 表しているとは限らないため（広告バナー等）。
             out.opaqueArea += overlap;
-            // 代替テキストを読むのは、その画像が選択範囲にしっかり入っている
-            // ときだけにする。端に少し掛かっただけの隣の広告の文言を丸ごと
-            // 読み上げてしまう事故を防ぐ。
-            if (isMostlyInside(box, sel, overlap)) {
-                const alt = imageAltOf(el);
-                if (alt) out.units.push({ text: alt, rect: box, kind: "alt" });
-            }
+            addMediaUnit(out, box, sel);
         }
         return true;
     }
@@ -581,11 +574,19 @@ async function collectFromDocument(root, doc, sel, offset, out, context) {
     // TreeWalker は root 自身から始まるため、明示的に先頭へ進める
     if (node === root) node = walker.nextNode();
 
+    let previousText = null;
     while (node) {
         if (shouldYieldWork(context)) await yieldWork(context);
 
         if (node.nodeType === 1) {
             const el = node;
+
+            // <br> はテキストの祖先にならない。行末が選択矩形の外でも、
+            // 前後の文字が選ばれたら改行を残す。aria-hidden でも行は分かれ、display:none は行を作らない。
+            if (el.tagName === "BR" && previousText && !previousText.breakAfter
+                && el.getClientRects().length) {
+                previousText.breakAfter = true;
+            }
 
             // open な Shadow Root は中へ潜る。closed なものは読めない（OCR行き）。
             if (el.shadowRoot) {
@@ -638,7 +639,7 @@ async function collectFromDocument(root, doc, sel, offset, out, context) {
         if (clipped.text && clipped.text.trim()
             && isTextVisiblyOnTop(parent, clipped.lineRects, sel, offset, context)) {
             for (const r of clipped.lineRects) out.textArea += rectIntersectionArea(r, sel);
-            out.units.push({
+            previousText = {
                 text: clipped.text,
                 rect: clipped.lineRects[0],
                 kind: "text",
@@ -646,7 +647,8 @@ async function collectFromDocument(root, doc, sel, offset, out, context) {
                 // ログでは、改行と桁揃えの空白が唯一の区切りなので潰してはいけない。
                 pre: /^pre/.test(cachedStyle(parent, context)?.whiteSpace || ""),
                 block: blockAncestorOf(node, context)
-            });
+            };
+            out.units.push(previousText);
         }
         node = walker.nextNode();
     }
@@ -696,10 +698,11 @@ function joinTextUnits(units) {
     const parts = [];
     let prevBlock = null;
     let prevKey = null;
+    let afterBreak = false;
     for (let i = 0; i < units.length; i++) {
         const unit = units[i];
         // HTMLの字下げによる改行や連続空白は文章としての意味を持たないので潰す。
-        // 段落の「間」はブロック要素の境界だけで表す。
+        // 自動折り返しは区切らず、ブロック境界と明示改行を残す。
         // ただし <pre>（white-space: pre*）では改行と桁揃えの空白が唯一の区切りで、
         // 潰すと「氏名 部署 内線 佐藤 営業部 101 鈴木…」のように行も列も融合し、
         // どの数値が誰のものか分からなくなる。改行と2つ以上の空白は切れ目として残す。
@@ -708,13 +711,16 @@ function joinTextUnits(units) {
             : unit.text.replace(/\s+/g, " ");
         if (!text.trim()) continue;
         // 同じ文言が連続する場合は1回だけ読む。
-        // 画像の代替テキストとリンクの文字列が同一のカード（ニュース一覧で頻出）や、
         // 支援技術向けに同じ見出しを重複して持つページで、二度読みになるのを防ぐ。
         const key = text.replace(/\s/g, "");
-        if (key.length >= 4 && key === prevKey) continue;
+        if (key.length >= 4 && key === prevKey) {
+            if (unit.breakAfter) afterBreak = true;
+            continue;
+        }
         prevKey = key;
-        const startsBlock = !parts.length || unit.block !== prevBlock;
-        if (parts.length && unit.block !== prevBlock) parts.push("\n");
+        const startsBlock = !parts.length || afterBreak || unit.block !== prevBlock;
+        afterBreak = unit.breakAfter;
+        if (parts.length && startsBlock) parts.push("\n");
         parts.push(text);
         prevBlock = unit.block !== undefined ? unit.block : null;
         // 選択肢や箇条書きの記号のあとに「間」を入れる。
@@ -798,7 +804,8 @@ async function collectRegionText(rect) {
         && out.textArea * DOM_TEXT_IMAGE_VS_TEXT_RATIO < opaqueArea) {
         return { ok: false, text, chars, reason: "選択範囲の大半が画像", stats };
     }
-    return { ok: true, text, chars, reason: "", stats };
+    const mixed = out.textArea > 0 ? mixedRegion(out.units) : undefined;
+    return { ok: true, text, chars, reason: "", stats, mixed };
 }
 
 // 拡張機能内（content script）と検証用スクリプトの両方から使えるように公開する

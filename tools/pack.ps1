@@ -14,7 +14,7 @@ Set-Location $root
 # manifest.json は BOM なし UTF-8。Windows PowerShell 5.1 の Get-Content は
 # 既定で ANSI として読むため、必ず UTF-8 を明示する（日本語が壊れて JSON 解析に失敗する）。
 $version = (Get-Content manifest.json -Raw -Encoding UTF8 | ConvertFrom-Json).version
-$stage = Join-Path $root 'dist\stage'
+New-Item -ItemType Directory -Path (Join-Path $root 'dist') -Force | Out-Null
 $zip = Join-Path $root "dist\web-reader-for-voicevox-$version.zip"
 
 # 拡張の動作に必要なファイルだけを列挙する（docs/ は同梱しない。
@@ -25,48 +25,67 @@ $files = @(
     'background-bootstrap.js', 'background-playback.js', 'background-runtime.js', 'background-speech.js',
     'content-guard.js', 'dom-text.js',
     'content-common.js', 'content-indicator.js', 'content-reading.js', 'content-notice.js', 'content-ocr.js', 'content-entry.js',
-    'offscreen-security.js', 'offscreen-entry.js', 'offscreen-ocr.js', 'offscreen-audio.js',
+    'offscreen-security.js', 'offscreen-entry.js', 'offscreen-ocr.js', 'offscreen-streaming.js', 'offscreen-audio.js',
     'options.js', 'capture.js', 'constants.js', 'runtime-messaging.js',
     'tesseract-cache-config.js', 'ocr-common.js', 'ocr-image.js', 'ocr-refine.js',
     'offscreen.html', 'options.html', 'capture.html',
     'options.css', 'capture.css',
-    'LICENSE', 'LICENSE-APACHE-2.0'
+    'LICENSE', 'LICENSE-APACHE-2.0',
+    'images/icon128.png',
+    'images/icon16.png',
+    'images/icon32.png',
+    'images/icon48.png',
+    'vendor/tesseract/LICENSE',
+    'vendor/tesseract/LICENSE-NOTICE.md',
+    'vendor/tesseract/SHA256SUMS',
+    'vendor/tesseract/core/tesseract-core-lstm.wasm.js',
+    'vendor/tesseract/core/tesseract-core-simd-lstm.wasm.js',
+    'vendor/tesseract/lang/jpn.traineddata',
+    'vendor/tesseract/lang/jpn_vert.traineddata',
+    'vendor/tesseract/tesseract.min.js',
+    'vendor/tesseract/tesseract.min.js.LICENSE.txt',
+    'vendor/tesseract/worker.min.js',
+    'vendor/tesseract/worker.min.js.LICENSE.txt'
 )
-$dirs = @('vendor')
-$iconGlob = 'images\icon*.png'
 
-if (Test-Path (Split-Path $stage -Parent)) { Remove-Item (Split-Path $stage -Parent) -Recurse -Force }
-New-Item -ItemType Directory -Path $stage -Force | Out-Null
-
-foreach ($f in $files) {
-    if (-not (Test-Path $f)) { throw "同梱対象が見つかりません: $f" }
-    Copy-Item $f (Join-Path $stage $f)
+# 作業用ファイルや古い成果物を混入させず、既存の別バージョンも保持する。
+foreach ($file in $files) {
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "同梱対象が見つかりません $file" }
 }
-foreach ($d in $dirs) {
-    if (-not (Test-Path $d)) { throw "同梱対象が見つかりません: $d" }
-    Copy-Item $d (Join-Path $stage $d) -Recurse
-}
-New-Item -ItemType Directory -Path (Join-Path $stage 'images') -Force | Out-Null
-$icons = Get-ChildItem $iconGlob
-if ($icons.Count -eq 0) { throw 'images\icon*.png が見つかりません' }
-Copy-Item $iconGlob (Join-Path $stage 'images')
-
-# Compress-Archive（PowerShell 5.1）はエントリ名の区切りに「\」を使うため、
-# 解凍側によってはフォルダ構造が失われる。ZIP 仕様どおり「/」で書く実装を使う。
-# .NET Framework の CreateFromDirectory も Windows では「\」を書くため、
-# エントリ名を自前で「/」に直しながら詰める。
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-if (Test-Path $zip) { Remove-Item $zip -Force }
-$archive = [IO.Compression.ZipFile]::Open($zip, [IO.Compression.ZipArchiveMode]::Create)
+$temporary = "$zip.$([guid]::NewGuid().ToString('N')).tmp"
+$archive = [IO.Compression.ZipFile]::Open($temporary, [IO.Compression.ZipArchiveMode]::Create)
 try {
-    foreach ($item in Get-ChildItem $stage -Recurse -File) {
-        $name = $item.FullName.Substring($stage.Length + 1).Replace('\', '/')
-        [IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
-            $archive, $item.FullName, $name, [IO.Compression.CompressionLevel]::Optimal) | Out-Null
+    foreach ($name in $files) {
+        $entry = $archive.CreateEntry($name, [IO.Compression.CompressionLevel]::Optimal)
+        $entry.LastWriteTime = [DateTimeOffset]::new(2000, 1, 1, 0, 0, 0, [TimeSpan]::Zero)
+        $source = [IO.File]::OpenRead((Join-Path $root $name))
+        try {
+            $target = $entry.Open()
+            try { $source.CopyTo($target) } finally { $target.Dispose() }
+        } finally { $source.Dispose() }
     }
 } finally { $archive.Dispose() }
-Remove-Item $stage -Recurse -Force
 
+$archive = [IO.Compression.ZipFile]::OpenRead($temporary)
+try {
+    $seen = @{}
+    foreach ($entry in $archive.Entries) {
+        $name = $entry.FullName
+        if ($seen.ContainsKey($name) -or $name -cnotin $files) { throw "ZIP の項目が不正です $name" }
+        $seen[$name] = $true
+        $stream = $entry.Open()
+        try {
+            $hash = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash
+        } finally { $stream.Dispose() }
+        if ($hash -ne (Get-FileHash -LiteralPath (Join-Path $root $name) -Algorithm SHA256).Hash) {
+            throw "ZIP とソースの不一致 $name"
+        }
+    }
+    if ($seen.Count -ne $files.Count) { throw "同梱数が不一致です" }
+} finally { $archive.Dispose() }
+Move-Item -LiteralPath $temporary -Destination $zip -Force
+Write-Output "SHA-256 $((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash)  ($($seen.Count) files)"
 $size = [math]::Round((Get-Item $zip).Length / 1MB, 1)
 Write-Output "作成しました: $zip ($size MB)"

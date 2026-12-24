@@ -72,14 +72,16 @@ vm.runInContext(source, context, { filename: 'content-modules.js' });
 const first = context.window.__vvRadioReaderInstance;
 assert.ok(first);
 assert.equal(runtimeListeners.size, 1);
-assert.equal(documentListeners.count('keydown'), 0);
+assert.equal(windowListeners.count('keydown'), 0);
 assert.equal(windowListeners.count('pageshow'), 1);
 
+// 1.2.1 で開いたタブには、旧 document リスナーが残る。対象の操作だけ到達前に扱う。
+assert.equal(documentListeners.count('keydown'), 0);
 // 生きている content script へ再注入しても、インスタンスやリスナーを増やさない。
 vm.runInContext(source, context, { filename: 'content-modules.js#reinjected' });
 assert.strictEqual(context.window.__vvRadioReaderInstance, first);
 assert.equal(runtimeListeners.size, 1);
-assert.equal(documentListeners.count('keydown'), 0);
+assert.equal(windowListeners.count('keydown'), 0);
 assert.equal(windowListeners.count('pageshow'), 1);
 
 // 応答の順序を制御し、音声処理とは独立してページ内の通知を検証する。
@@ -147,7 +149,7 @@ assert.notStrictEqual(second, first);
 staleReply(paused);
 assert.equal(notices.length, 2);
 assert.equal(runtimeListeners.size, 1);
-assert.equal(documentListeners.count('keydown'), 0);
+assert.equal(windowListeners.count('keydown'), 0);
 assert.equal(windowListeners.count('pageshow'), 1);
 
 // bfcache 復帰時は「再生中」のローカル状態を必ず待機へ戻す。
@@ -167,7 +169,7 @@ second.deactivate();
 assert.equal(dragCleanupCount, 1, '再注入前にドラッグの捕捉・監視を解放する');
 assert.equal(second.indicatorDragCleanup, null);
 assert.equal(runtimeListeners.size, 0);
-assert.equal(documentListeners.count('keydown'), 0);
+assert.equal(windowListeners.count('keydown'), 0);
 assert.equal(windowListeners.count('pageshow'), 0);
 
 console.log('content lifecycle contract: PASSED');

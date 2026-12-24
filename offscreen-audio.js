@@ -6,8 +6,21 @@
  */
 function enqueueTexts(texts, settings) {
     if (!Array.isArray(texts) || texts.length === 0) return;
+    // 連続する文章のストリーミング切替は無音区間の実機検証が未完了。
+    // 音切れ対策が確立している従来の先読み経路を複数文では優先する。
+    const playbackSettings = texts.length > 1
+        ? { ...settings, synthesisMode: "normal" } : settings;
+    const previousByText = new Map();
     for (const text of texts) {
-        textQueue.push({ text, settings });
+        const item = { text, settings: playbackSettings };
+        const previous = previousByText.get(text);
+        if (previous) {
+            previous.repeatGroup ??= {};
+            previous.hasLaterRepeat = true;
+            item.repeatGroup = previous.repeatGroup;
+        }
+        previousByText.set(text, item);
+        textQueue.push(item);
     }
     processSynthesis();
 }
@@ -26,7 +39,52 @@ const MIN_SYNTHESIS_SPLIT_CHARS = 8;
 // 利用者は無音のまま待たされ、文の数だけエラー表示が上書きされ続けるだけになる。
 // 1〜2件なら「その文だけ読めなかった」可能性があるので続行する。
 const MAX_CONSECUTIVE_SYNTHESIS_FAILURES = 3;
+const STREAMING_PREPARATION_CANCEL_WAIT_MS = 1200;
+// 近い音声長は WAV ヘッダーで確かめる。モーラ長の合計と実 WAV には丸め等の差がある。
+const STREAMING_DURATION_MARGIN_SECONDS = 0.5;
+const MAX_REPEAT_WAV_BYTES = 512 * 1024;
+const MAX_REPEAT_WAV_ITEMS = 8;
+const repeatWavs = new Map();
 let consecutiveSynthesisFailures = 0;
+
+function rememberRepeatWav(group, query, blob) {
+    if (blob.size > MAX_REPEAT_WAV_BYTES) return;
+    repeatWavs.delete(group);
+    let bytes = blob.size;
+    for (const cached of repeatWavs.values()) bytes += cached.blob.size;
+    while (bytes > MAX_REPEAT_WAV_BYTES || repeatWavs.size >= MAX_REPEAT_WAV_ITEMS) {
+        const oldest = repeatWavs.keys().next().value;
+        bytes -= repeatWavs.get(oldest).blob.size;
+        repeatWavs.delete(oldest);
+    }
+    // 先読み範囲を超えた文のために、クエリを保持し続けない。
+    repeatWavs.set(group, { query: new WeakRef(query), blob });
+}
+
+function safeErrorMessage(error) {
+    try {
+        if (error == null) return String(error);
+        const message = error.message;
+        if (typeof message === "string" && message) return message;
+        return String(error);
+    } catch (ignored) {
+        return "詳細不明のエラー";
+    }
+}
+
+function waitForStreamingPreparation(preparation) {
+    if (!preparation) return Promise.resolve();
+    let timer;
+    const settled = Promise.resolve(preparation.promise).then(() => undefined, () => undefined);
+    const deadline = new Promise((resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(
+            "ストリーミング準備通信の終了を確認できませんでした")),
+        STREAMING_PREPARATION_CANCEL_WAIT_MS);
+    });
+    return Promise.race([settled, deadline]).catch(error => {
+        throw globalThis.VVRadioStreaming?.lockCleanup?.(error) || error;
+    }).finally(() => clearTimeout(timer));
+}
 
 /**
  * 合成に失敗した文を2つに割る。句読点・閉じ括弧の直後のうち中央にいちばん近い位置で
@@ -61,6 +119,17 @@ function audioClockMs() {
     return globalThis.performance?.now?.() ?? Date.now();
 }
 
+function trackNormalRequest(request) {
+    // ENGINE の /synthesis は接続を切っても演算を継続する。停止の表示はすぐ返し、
+    // 次の音声要求だけを旧通信の完了または既存のタイムアウトまで待たせる。
+    const release = () => {
+        if (pendingNormalRequest === done) pendingNormalRequest = null;
+    };
+    const done = request.then(release, release);
+    pendingNormalRequest = done;
+    return request;
+}
+
 // 文の文字数ではなく、エンジンが返したモーラ長で先の合成負荷を予測する。
 // 短文が複数続いてから長文が来る場合も見る必要があるので、次の1件だけにはしない。
 // WAVとは別の上限で軽いクエリを先読みする。音声が短い場合、WAVの件数上限で
@@ -72,23 +141,27 @@ async function prepareSynthesisWindow(item, generation) {
     // 45〜450秒相当、かつ1024件で上限を固定し、全文分を無制限には保持しない。
     const headroom = Math.max(0.1, 1 - synthesisSecondsPerAudioSecond * 1.2);
     const lookaheadSeconds = MAX_READY_AUDIO_SECONDS / headroom;
+    const preparedRepeats = new Map();
     for (let index = -1; index < textQueue.length; index++) {
         if (index >= 0 && (count >= MAX_QUERY_LOOKAHEAD_ITEMS || seconds >= lookaheadSeconds)) break;
         const pending = index < 0 ? item : textQueue[index];
         if (!pending.query && !pending.queryError) {
             try {
-                const query = await prepareVoiceQuery(pending.text, pending.settings);
+                const query = preparedRepeats.get(pending.repeatGroup)
+                    ?? await trackNormalRequest(prepareVoiceQuery(pending.text, pending.settings));
                 if (generation !== synthesisGeneration) return false;
                 pending.query = query;
                 pending.durationSec = estimateQueryDurationSec(query, pending.settings.speedScale);
             } catch (error) {
                 if (generation !== synthesisGeneration) return false;
-                pending.queryError = error;
+                // null/undefined の拒否も、先読み済みの失敗としてキューに残す。
+                pending.queryError = error || new Error(safeErrorMessage(error));
             }
         }
         // 失敗は元の合成キューの順番で処理し、分割再試行とエラー通知の契約を保つ。
         // 到達不能のまま後続全件に同じ要求を出さない。
         if (pending.queryError) break;
+        if (pending.repeatGroup) preparedRepeats.set(pending.repeatGroup, pending.query);
         seconds += pending.durationSec;
         count++;
     }
@@ -123,7 +196,8 @@ function clearPlaybackBufferTimer() {
 }
 
 async function processSynthesis() {
-    if (isSynthesizing || textQueue.length === 0
+    if (isSynthesizing || currentStreamingPlayer || audioQueue.some(item => item.streaming)
+        || textQueue.length === 0
         || audioQueue.length >= MAX_READY_AUDIO_QUEUE
         || readyAudioSeconds() >= MAX_READY_AUDIO_SECONDS) return;
 
@@ -134,18 +208,61 @@ async function processSynthesis() {
     activeSynthesis = { durationSec: null, startedAt: null };
 
     try {
+        if (pendingNormalRequest) await pendingNormalRequest;
+        if (generation !== synthesisGeneration) return;
+        let streamingQuery = null;
+        // 機能照会とクエリ取得も再生準備の一部として扱い、STOP_AUDIOから同じ要求単位の
+        // AbortSignalを渡す。準備段階で止められた旧要求が次の再生と重ならないよう記録する。
+        if (!item.forceNormal && item.settings.synthesisMode === "auto"
+            && globalThis.VVRadioStreaming) {
+            const preparation = { controller: new AbortController(), promise: null };
+            const signal = preparation.controller.signal;
+            preparation.promise = (async () => {
+                const supported = await globalThis.VVRadioStreaming.supports(
+                    item.settings.speakerId, false, { signal });
+                if (!supported) return null;
+                return item.query || await prepareVoiceQuery(item.text, item.settings, signal);
+            })();
+            activeStreamingPreparation = preparation;
+            try {
+                streamingQuery = await preparation.promise;
+            } finally {
+                if (activeStreamingPreparation === preparation) activeStreamingPreparation = null;
+            }
+        }
+        if (generation !== synthesisGeneration) return;
+        if (streamingQuery) {
+            const durationSec = estimateQueryDurationSec(streamingQuery, item.settings.speedScale);
+            const longAudio = durationSec > globalThis.VVRadioStreaming.bufferSecondsLimit + STREAMING_DURATION_MARGIN_SECONDS;
+            if (!longAudio) {
+                audioQueue.push({ streaming: true, query: streamingQuery, settings: item.settings,
+                    text: item.text, durationSec, splitDepth: item.splitDepth || 0, notice: item.notice });
+                activeSynthesis = null;
+                processPlayback();
+                return;
+            }
+            item.query = streamingQuery;
+            item.durationSec = durationSec;
+        }
         if (!await prepareSynthesisWindow(item, generation)) return;
         if (item.queryError) throw item.queryError;
         activeSynthesis = { durationSec: item.durationSec, startedAt: audioClockMs() };
         processPlayback();
-        const { url: blobUrl, durationSec } = await generateVoiceBlob(item.text, item.settings, item.query);
+        if (generation !== synthesisGeneration) return;
+        const cached = repeatWavs.get(item.repeatGroup);
+        const reused = cached && cached.query.deref() === item.query ? cached.blob : null;
+        if (!item.hasLaterRepeat) repeatWavs.delete(item.repeatGroup);
+        const { url: blobUrl, durationSec, blob } = reused
+            ? { url: URL.createObjectURL(reused), durationSec: item.durationSec, blob: reused }
+            : await trackNormalRequest(generateVoiceBlob(item.text, item.settings, item.query, item.durationSec));
         // 合成中に stopAll() が走った場合、生成済み Blob を破棄して状態を触らない
         if (generation !== synthesisGeneration) {
             URL.revokeObjectURL(blobUrl);
             return;
         }
         const elapsedSec = Math.max(0, audioClockMs() - activeSynthesis.startedAt) / 1000;
-        if (durationSec > 0) synthesisSecondsPerAudioSecond = elapsedSec / durationSec;
+        if (!reused && durationSec > 0) synthesisSecondsPerAudioSecond = elapsedSec / durationSec;
+        if (item.hasLaterRepeat) rememberRepeatWav(item.repeatGroup, item.query, blob);
         activeSynthesis = null;
         consecutiveSynthesisFailures = 0;
         audioQueue.push({ url: blobUrl, text: item.text, durationSec });
@@ -160,31 +277,36 @@ async function processSynthesis() {
         const splitDepth = item.splitDepth || 0;
         // 割った断片が結局どれも読めなかった場合でも、通知は元の1文につき1回に保つ
         // （最大8片ぶんのエラー表示を出さない）。
-        const notice = item.notice || { notified: false };
+        const notice = item.notice || { error: null };
         if (isVoicevoxRetryableError(err) && splitDepth < MAX_SYNTHESIS_SPLIT_DEPTH) {
             const parts = splitSynthesisText(item.text);
             if (parts) {
                 textQueue.unshift(
-                    { text: parts[0], settings: item.settings, splitDepth: splitDepth + 1, notice },
-                    { text: parts[1], settings: item.settings, splitDepth: splitDepth + 1, notice });
+                    { text: parts[0], settings: item.settings, forceNormal: item.forceNormal, splitDepth: splitDepth + 1, notice },
+                    { text: parts[1], settings: item.settings, forceNormal: item.forceNormal, splitDepth: splitDepth + 1, notice });
                 return;
             }
         }
-        if (notice.notified && !isVoicevoxUnreachableError(err)) return;
-        notice.notified = true;
-        consecutiveSynthesisFailures++;
-        // エンジンに届かない・応答が無い失敗では残りの文を合成しない。続けても文の数だけ
-        // 同じ失敗と PLAYBACK_ERROR 通知（＝タブのエラー表示・SW起動）を繰り返すだけになる。
-        // 到達はできるが毎回同じ理由で拒否される場合も同じなので、連続失敗が続いたら諦める。
-        // 割っても駄目だった文はここで諦め、次の文へ進む（既に合成済みの音声は再生を終える）。
-        if (isVoicevoxUnreachableError(err)
-            || consecutiveSynthesisFailures >= MAX_CONSECUTIVE_SYNTHESIS_FAILURES) {
-            textQueue = [];
+        const unreachable = isVoicevoxUnreachableError(err);
+        const alreadyReported = notice.error !== null && !unreachable;
+        if (!alreadyReported) {
+            consecutiveSynthesisFailures++;
+            // ENGINE に届かない場合や連続して失敗する場合は、残りの文を諦める。
+            // 既に合成済みの音声は再生を終える。
+            if (unreachable) globalThis.VVRadioStreaming?.invalidate?.();
+            if (unreachable || consecutiveSynthesisFailures >= MAX_CONSECUTIVE_SYNTHESIS_FAILURES) {
+                textQueue = [];
+                repeatWavs.clear();
+            }
+            // HTTP ステータスなど、利用者向けの文言を持つエラーはそのまま伝える。
+            const message = safeErrorMessage(err);
+            notice.error = err?.userFacing ? message : `合成失敗: ${message}`;
         }
-        // 利用者へ見せる文言を持つエラー（HTTPステータス・応答形式）はそのまま伝える。
-        // 内部由来の英語メッセージだけ「合成失敗:」を付けて区別できるようにする。
-        notifyBackground("PLAYBACK_ERROR",
-            { error: err?.userFacing ? err.message : `合成失敗: ${err.message}` });
+        const terminal = !isPlaying && audioQueue.length === 0 && textQueue.length === 0;
+        // 理由の再表示を抑える場合も、キューが空になった時点で SW に要求終了を伝える。
+        if (!alreadyReported || terminal) {
+            notifyBackground("PLAYBACK_ERROR", { error: notice.error, terminal, alreadyReported });
+        }
     } finally {
         // 現在の世代のみが合成フラグの解除と次処理の継続を行える。
         // stale な世代では stopAll() が既に状態をリセット済みのため何もしない。
@@ -263,40 +385,39 @@ function voicevoxUnexpectedResponseError() {
     return error;
 }
 
-// ===== 括弧が作る不自然な間を取り除く =====
-//
-// 括弧そのものは読まれないが、開き・閉じの両方が「間」を作り、直後の助詞を別の
-// アクセント句へ切り離す。実測（VOICEVOX 0.25.2 / 話者1）:
-//   彼は「はい」と答えた。  カレワ、ハイ、ト/コタエタ  無音0.94秒・全体3.27秒
-//   括弧を外すと            カレワ/ハイト/コタエタ     無音0秒・全体1.92秒
-//
-// ただし括弧を外すと、隣り合う語がつながって読みが変わることがある。文字の並びからは
-// 判別できない（実測: 「彼は「ええ」と言った」を外すと助詞の「は」が吸収されて
-// カレ/ハエエト になる。「ABC（株）」はカブシキガイシャがカブになる。
-// 「9月1日（月）」はゲツヨオビがツイタチビになる）。
-// そこで**エンジン自身に両方の読みを尋ね、音素列と語の切れ目が変わらないときだけ外す**。
-// 間（pause_mora）と句の結合は比較に含めない。それを減らすことが目的だから。
-// audio_query は実測13ミリ秒で、合成に比べて無視できる。
-const OFFSCREEN_BRACKET_RE = /[「」『』（）()｢｣〈〉《》【】〔〕]/g;
-// 閉じと開きが隣り合う所（「はい」「いいえ」）は、外すと2つの引用が地続きになる。
-// 音素列は変わらないためエンジンには区別できないので、読点1つを残す。
-const OFFSCREEN_BRACKET_JUNCTION_RE = /[」』）)｣〉》】〕]\s*[「『（(｢〈《【〔]/g;
+// 音素が一致しても、開き括弧まで消すと本文と補足が一語につながる。
+// 閉じ括弧の後の助詞は直前の句へ戻し、補足や引用の始まりには読点を残す。
+const OFFSCREEN_OPEN_BRACKET = /[「『（(｢〈《【〔［\[｛{]/;
+const OFFSCREEN_BRACKET_RE = /[「」『』（）()｢｣〈〉《》【】〔〕［］\[\]｛｝{}]/g;
+const OFFSCREEN_PAUSE_MARK = /[、。，．,.!?！？：:；;…\r\n]/;
 
-/**
- * 括弧を外した読み上げ用の候補を作る。外すものが無ければ null。
- * @param {string} text
- * @returns {string|null}
- */
 function bracketFreeCandidate(text) {
-    if (!OFFSCREEN_BRACKET_RE.test(text)) {
-        OFFSCREEN_BRACKET_RE.lastIndex = 0;
-        return null;
+    let candidate = "";
+    let start = 0;
+    let opening = false;
+    for (const match of text.matchAll(OFFSCREEN_BRACKET_RE)) {
+        const part = text.slice(start, match.index);
+        // 隣接・入れ子の括弧はまとめ、空括弧や文頭・句読点の隣には間を足さない。
+        if (!start || !/^[ \t　]*$/.test(part)) {
+            candidate = appendBracketPart(candidate, part, opening);
+        }
+        opening = OFFSCREEN_OPEN_BRACKET.test(match[0]);
+        start = match.index + 1;
     }
-    OFFSCREEN_BRACKET_RE.lastIndex = 0;
-    const candidate = text
-        .replace(OFFSCREEN_BRACKET_JUNCTION_RE, "、")
-        .replace(OFFSCREEN_BRACKET_RE, "");
-    return candidate && candidate !== text ? candidate : null;
+    if (!start) return null;
+    return appendBracketPart(candidate, text.slice(start), opening) || null;
+}
+
+function appendBracketPart(left, right, opening) {
+    if (!opening) return left + right;
+    let end = left.length;
+    while (end && /[ \t　]/.test(left[end - 1])) end--;
+    left = left.slice(0, end);
+    right = right.replace(/^[ \t　]+/, "");
+    if (!left || !right || OFFSCREEN_PAUSE_MARK.test(left.at(-1)) || OFFSCREEN_PAUSE_MARK.test(right[0])) {
+        return left + right;
+    }
+    return left + "、" + right;
 }
 
 /**
@@ -350,13 +471,14 @@ function isSameReading(candidateQuery, originalQuery) {
  * @param {object} queryJson 元のテキストのクエリ
  * @returns {Promise<object>}
  */
-async function preferBracketFreeQuery(text, speaker, queryJson) {
+async function preferBracketFreeQuery(text, speaker, queryJson, signal = null) {
     const candidate = bracketFreeCandidate(text);
     if (!candidate) return queryJson;
     let candidateQuery;
     try {
-        candidateQuery = await requestAudioQuery(candidate, speaker);
+        candidateQuery = await requestAudioQuery(candidate, speaker, signal);
     } catch (error) {
+        if (signal?.aborted) throw error;
         return queryJson;
     }
     return isSameReading(candidateQuery, queryJson) ? candidateQuery : queryJson;
@@ -368,42 +490,66 @@ async function preferBracketFreeQuery(text, speaker, queryJson) {
  * @param {number} speaker
  * @returns {Promise<object>}
  */
-async function requestAudioQuery(text, speaker) {
-    const queryUrl = `${VOICEVOX_BASE_URL}/audio_query?speaker=${speaker}&text=${encodeURIComponent(text)}`;
-    const queryResponse = await fetchWithTimeout(
-        queryUrl, { method: "POST" }, VOICEVOX_FETCH_TIMEOUT_MS);
-    if (!queryResponse.ok) throw voicevoxHttpError(queryResponse.status);
-
+async function parseAudioQueryResponse(queryResponse) {
     let queryJson;
     try {
         queryJson = await readJsonResponseWithLimit(queryResponse);
     } catch (error) {
-        // 本文がJSONでない（同じポートを別のプロセスが使っている、エラーページが返る等）。
-        // ここで置き換えないと JSON.parse の英語の内部メッセージがそのまま通知へ出る。
-        // realm をまたいで投げられるので instanceof ではなく name で判定する。
         if (error?.name === "SyntaxError") throw voicevoxUnexpectedResponseError();
         throw error;
     }
-    // 応答の形を確かめてから書き込む。null や配列以外が返ったとき、この後の代入が
-    // TypeError になり「Cannot set properties of null」がそのまま利用者へ出ていた。
     if (!queryJson || typeof queryJson !== "object" || !Array.isArray(queryJson.accent_phrases)) {
         throw voicevoxUnexpectedResponseError();
     }
     return queryJson;
 }
 
+async function requestAudioQuery(text, speaker, signal = null) {
+    const queryUrl = `${VOICEVOX_BASE_URL}/audio_query?speaker=${speaker}&text=${encodeURIComponent(text)}`;
+    let queryResponse;
+    if (signal) {
+        if (signal.aborted) throw new Error("音声クエリ取得が中断されました");
+        const controller = new AbortController();
+        let timedOut = false;
+        const abortFromRequest = () => controller.abort();
+        signal.addEventListener("abort", abortFromRequest, { once: true });
+        const timer = setTimeout(() => { timedOut = true; controller.abort(); }, VOICEVOX_FETCH_TIMEOUT_MS);
+        try {
+            queryResponse = await fetch(queryUrl, { redirect: "error", credentials: "omit", cache: "no-store", method: "POST", signal: controller.signal });
+            if (!queryResponse.ok) throw voicevoxHttpError(queryResponse.status);
+            return await parseAudioQueryResponse(queryResponse);
+        } catch (error) {
+            if (signal.aborted) throw error;
+            if (timedOut && error?.name === "AbortError") {
+                throw new Error(`VOICEVOXエンジンが応答しません（${Math.round(VOICEVOX_FETCH_TIMEOUT_MS / 1000)}秒）`);
+            }
+            throw error;
+        } finally {
+            clearTimeout(timer);
+            signal.removeEventListener("abort", abortFromRequest);
+            controller.abort();
+        }
+    }
+    queryResponse = await fetchWithTimeout(queryUrl, { method: "POST" }, VOICEVOX_FETCH_TIMEOUT_MS);
+    if (!queryResponse.ok) throw voicevoxHttpError(queryResponse.status);
+
+    return parseAudioQueryResponse(queryResponse);
+}
+
 /**
- * 読みが変わらない場合だけ括弧の間を除き、先読み・合成で共有するクエリを用意する。
+ * 読みが変わらない場合だけ閉じ括弧の間を除き、先読み・合成で共有するクエリを用意する。
  * 制限時間つきの fetch（fetchWithTimeout）は constants.js で定義している。
  * @returns {Promise<object>}
  */
-async function prepareVoiceQuery(text, settings) {
+async function prepareVoiceQuery(text, settings, signal = null) {
     const { speakerId, speedScale, pitchScale, intonationScale, volumeScale, pauseLengthScale } = settings;
     // speaker はURLに載るため数値に正規化する（不正値が紛れてもURLを壊さない）
     const speaker = Number(speakerId);
 
-    let queryJson = await requestAudioQuery(text, speaker);
-    queryJson = await preferBracketFreeQuery(text, speaker, queryJson);
+    const generation = synthesisGeneration;
+    let queryJson = await requestAudioQuery(text, speaker, signal);
+    if (generation !== synthesisGeneration) return queryJson;
+    queryJson = await preferBracketFreeQuery(text, speaker, queryJson, signal);
 
     queryJson.prePhonemeLength = 0.1 * speedScale;
     queryJson.postPhonemeLength = 0.1 * speedScale;
@@ -417,9 +563,9 @@ async function prepareVoiceQuery(text, settings) {
 
 /**
  * 検証済みのクエリを合成する。先読み済みなら同じクエリを再取得しない。
- * @returns {Promise<{url: string, durationSec: number}>}
+ * @returns {Promise<{url: string, durationSec: number, blob: Blob}>}
  */
-async function generateVoiceBlob(text, settings, preparedQuery = null) {
+async function generateVoiceBlob(text, settings, preparedQuery = null, preparedDurationSec = null) {
     const queryJson = preparedQuery || await prepareVoiceQuery(text, settings);
     const speaker = Number(settings.speakerId);
 
@@ -434,7 +580,8 @@ async function generateVoiceBlob(text, settings, preparedQuery = null) {
     const audioBlob = await readBlobResponseWithLimit(synthResponse);
     return {
         url: URL.createObjectURL(audioBlob),
-        durationSec: estimateQueryDurationSec(queryJson, settings.speedScale)
+        blob: audioBlob,
+        durationSec: preparedDurationSec ?? estimateQueryDurationSec(queryJson, settings.speedScale)
     };
 }
 
@@ -445,6 +592,9 @@ let playbackPaused = false;
 let playAttempt = 0;
 
 async function togglePlaybackPause() {
+    if (currentStreamingPlayer) {
+        return currentStreamingPlayer.togglePause();
+    }
     const audio = currentAudio;
     if (!audio || audio.ended) throw new Error("再生中ではありません");
     if (playbackPaused) {
@@ -462,6 +612,60 @@ async function togglePlaybackPause() {
 
 async function processPlayback(continuePlayback = false) {
     if (isPlaying || audioQueue.length === 0) return;
+    if (audioQueue[0].streaming) {
+        clearPlaybackBufferTimer();
+        const item = audioQueue.shift();
+        const generation = playbackGeneration;
+        isPlaying = true;
+        const player = globalThis.VVRadioStreaming.createPlayer(
+            item.query, Number(item.settings.speakerId), () => {
+                if (generation === playbackGeneration) notifyBackground("PLAYBACK_STARTED");
+            });
+        currentStreamingPlayer = player;
+        let completed = false;
+        try {
+            await player.run();
+            completed = true; // readerの終了だけではなく最後のAudioBufferの再生完了まで待つ
+        } catch (error) {
+            if (generation !== playbackGeneration) return;
+            const canFallback = player.canFallback === true;
+            if (!canFallback || !player.exceedsBufferLimit) {
+                globalThis.VVRadioStreaming.suppress(item.settings.speakerId);
+            }
+            if (canFallback) {
+                // 未予約、または開始前の予約取消し・Context解放が完了した場合のみ再試行。
+                textQueue.unshift({ text: item.text, settings: item.settings,
+                    forceNormal: true, query: item.query, durationSec: item.durationSec,
+                    splitDepth: item.splitDepth, notice: item.notice });
+            } else {
+                // 再生済み音声を先頭から二重に再生しない。途中復旧は安全性未検証。
+                textQueue = [];
+                repeatWavs.clear();
+                for (const ready of audioQueue) if (ready.url) URL.revokeObjectURL(ready.url);
+                audioQueue = [];
+                console.error("Offscreen: ストリーミング再生失敗:", error);
+                notifyBackground("PLAYBACK_ERROR",
+                    { error: "ストリーミング再生を中断しました: " + safeErrorMessage(error), terminal: true });
+            }
+        } finally {
+            // stop()失敗はrun()側のcatchで利用者へ通知済み。finallyから二次例外を
+            // 発生させると再生キューの終了処理を妨げるため、ここでは再送しない。
+            await player.stop().catch(() => {});
+            if (generation === playbackGeneration) {
+                currentStreamingPlayer = null;
+                isPlaying = false;
+                if (completed && textQueue.length === 0 && audioQueue.length === 0
+                    && !isSynthesizing) notifyBackground("PLAYBACK_ENDED");
+                // テストモックや旧拡張との境界で状態APIが存在しない場合は通常経路を維持。
+                // 実プレイヤーの終了失敗時はfailedとなり、後続の音声を開始しない。
+                if ((globalThis.VVRadioStreaming.cleanupStatus?.() || "ready") === "ready") {
+                    processSynthesis();
+                    processPlayback(true);
+                }
+            }
+        }
+        return;
+    }
 
     clearPlaybackBufferTimer();
     processSynthesis();
@@ -521,14 +725,23 @@ async function processPlayback(continuePlayback = false) {
         processPlayback(completedNormally && audioQueue.length > 0);
     };
 
+    const reportPlaybackError = (message, error) => {
+        if (generation !== playbackGeneration || isCleanedUp) return;
+        try {
+            console.error("Offscreen: Audioエラー:", error);
+            notifyBackground("PLAYBACK_ERROR", { error: message,
+                terminal: !isSynthesizing && audioQueue.length === 0 && textQueue.length === 0 });
+        } finally {
+            cleanup(false);
+        }
+    };
+
     audio.onended = () => cleanup(true);
     audio.onerror = (e) => {
         const errorInfo = audio.error
-            ? `Code: ${audio.error.code}, Message: ${audio.error.message}`
+            ? `Code: ${audio.error.code}, Message: ${safeErrorMessage(audio.error)}`
             : "Details unavailable";
-        console.error(`Offscreen: Audioエラー [${errorInfo}]`, e);
-        notifyBackground("PLAYBACK_ERROR", { error: errorInfo });
-        cleanup(false);
+        reportPlaybackError(errorInfo, e);
     };
 
     const attempt = ++playAttempt;
@@ -536,21 +749,15 @@ async function processPlayback(continuePlayback = false) {
         await audio.play();
     } catch (err) {
         if (attempt !== playAttempt) return;
-        if (generation !== playbackGeneration) return;
-        console.error("Offscreen: play()失敗:", err.name, err.message);
-        notifyBackground("PLAYBACK_ERROR", { error: `${err.name}: ${err.message}` });
-        cleanup(false);
+        reportPlaybackError(safeErrorMessage(err), err);
     }
 }
 
-function stopAll() {
+async function stopAll() {
     playbackPaused = false;
     playAttempt++;
-    // 何も動いていないときの停止（読み上げ開始前の STOP_AUDIO・二度目の停止）では
-    // PLAYBACK_STOPPED を通知しない。開始直前に「停止」が届くと capture.html の
-    // 表示が「停止しました」→「再生中」と往復し、タブのアイコンも一瞬点滅する。
-    const wasActive = isPlaying || isSynthesizing || textQueue.length > 0 || audioQueue.length > 0
-        || currentAudio != null;
+    // 停止結果は STOP_AUDIO の応答だけで返す。SW が対象要求へ結果を通知する。
+    playbackRequestId = undefined;
     // in-flight の合成を無効化（完了しても破棄させる）
     synthesisGeneration++;
     clearPlaybackBufferTimer();
@@ -561,6 +768,24 @@ function stopAll() {
     consecutiveSynthesisFailures = 0;
     // in-flight の再生開始処理を無効化（停止後の AbortError 等を通知しない）
     playbackGeneration++;
+    const stoppingPlayer = currentStreamingPlayer;
+    const playerCleanup = stoppingPlayer ? stoppingPlayer.stop() : Promise.resolve();
+    const stoppingPreparation = activeStreamingPreparation;
+    let preparationAbortError = null;
+    if (stoppingPreparation) {
+        try {
+            stoppingPreparation.controller.abort();
+        } catch (error) {
+            preparationAbortError = error;
+        }
+    }
+    const preparationCleanup = waitForStreamingPreparation(stoppingPreparation).then(() => {
+        if (preparationAbortError) {
+            throw globalThis.VVRadioStreaming?.lockCleanup?.(preparationAbortError)
+                || preparationAbortError;
+        }
+    });
+    currentStreamingPlayer = null;
 
     if (currentAudio) {
         currentAudio.onended = null;
@@ -576,17 +801,31 @@ function stopAll() {
     }
 
     textQueue = [];
-    audioQueue.forEach(item => URL.revokeObjectURL(item.url));
+    repeatWavs.clear();
+    audioQueue.forEach(item => { if (item.url) URL.revokeObjectURL(item.url); });
     audioQueue = [];
 
     isSynthesizing = false;
     isPlaying = false;
 
-    if (wasActive) notifyBackground("PLAYBACK_STOPPED");
+    // 先行stop()がまだ完了していれば、それも含めて待つ。
+    // これにより背景側の STOP_AUDIO → ENQUEUE_TEXTS は後始末完了順になる。
+    return Promise.allSettled([playerCleanup, preparationCleanup])
+        .then(results => {
+            const failed = results.find(result => result.status === "rejected");
+            if (failed) throw failed.reason;
+        })
+        .then(() => globalThis.VVRadioStreaming?.waitForCleanup?.());
 }
 
 function notifyBackground(type, payload = {}) {
     // background 側は応答を返さない通知なので、応答チャネルが閉じたことによる
     // 拒否は無視する（放置すると未処理の Promise 拒否でコンソールが埋まる）。
-    chrome.runtime.sendMessage({ type, target: 'background', ...payload }).catch(() => {});
+    const message = { type, target: 'background', ...payload };
+    if (type.startsWith("PLAYBACK_")) message.requestId = playbackRequestId;
+    if (type === "PLAYBACK_ENDED" || payload.terminal === true) {
+        playbackRequestId = undefined;
+        repeatWavs.clear();
+    }
+    chrome.runtime.sendMessage(message).catch(() => {});
 }
