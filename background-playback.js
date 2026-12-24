@@ -92,7 +92,7 @@ async function stopPlaybackForTab(tabId) {
 // 手段が残らないため、鳴りっぱなしを防ぐ）。
 chrome.tabs.onRemoved.addListener((tabId) => {
     lastShortcut.delete(tabId);
-    latestOcrRequestByTab.delete(tabId);
+    void invalidatePendingOcr(tabId).finally(() => latestOcrRequestByTab.delete(tabId));
     stopPlaybackForTab(tabId);
 });
 
@@ -100,6 +100,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 // 再生を停止する。
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
     if (changeInfo.status !== "loading") return;
+    void invalidatePendingOcr(tabId);
     stopPlaybackForTab(tabId);
 });
 

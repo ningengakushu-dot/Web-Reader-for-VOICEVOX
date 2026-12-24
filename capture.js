@@ -25,6 +25,7 @@
 
     // OCRの世代トークン。実行中に新しい選択が行われた場合、古い結果を破棄する。
     let ocrGeneration = 0;
+    let hasGrid = false;
 
     const sendRuntimeMessage = globalThis.VVRadioRuntimeMessaging?.send || ((message, callback) => {
         // 単体実行・更新直後など共有アダプターが無い場合も従来どおり安全に失敗させる。
@@ -245,12 +246,13 @@
             // 実行中に新しい選択が始まっていたら、この結果は破棄する
             if (generation !== ocrGeneration) return;
 
-            const text = normalizeOcrText(data.text);
+            const text = data.cells ? gridSpeechText(data.cells) : normalizeOcrText(data.text);
             if (!text) {
                 setOcrStatus("文字を認識できませんでした。範囲を変えてお試しください。", true);
                 return;
             }
 
+            hasGrid = !!data.cells;
             resultText.value = text;
             setOcrStatus(`認識が完了しました（信頼度: ${Math.round(data.confidence)}%）`);
         } catch (err) {
@@ -275,7 +277,8 @@
     // --- 読み上げ ---
 
     speakBtn.addEventListener("click", () => {
-        const text = cleanForSpeech(resultText.value);
+        const text = hasGrid ? resultText.value.split("\n").map(cleanForSpeech).join("\n").trim()
+            : cleanForSpeech(resultText.value);
         if (!text) {
             setPlaybackStatus("読み上げるテキストがありません。", "error");
             return;
