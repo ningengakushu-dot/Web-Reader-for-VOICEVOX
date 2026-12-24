@@ -171,10 +171,13 @@ content.parts.indicator = {
             } else if (action === "capture") {
                 this.startOcrSelection();
             } else if (action === "pause") {
-                const revision = this.playbackRevision;
+                // 連打では再生状態が変わらなくても最後の操作だけが通知を出せる。
+                const notice = Symbol();
+                this.pendingPauseNotice = notice;
                 chrome.runtime.sendMessage({ type: "TOGGLE_PAUSE" }, response => {
                     const failed = chrome.runtime.lastError || !response?.success;
-                    if (!this.active || revision !== this.playbackRevision) return;
+                    if (!this.active || notice !== this.pendingPauseNotice) return;
+                    this.pendingPauseNotice = null;
                     this.showOcrToast(failed ? "このタブに操作できる読み上げがありません。"
                         : response.paused ? "読み上げを一時停止しました。" : "読み上げを再開しました。");
                     this.scheduleOcrToastDismiss(2000);
@@ -398,6 +401,7 @@ content.parts.indicator = {
 
     // UIのステータス表示を更新
     updateUIState(state) {
+        this.pendingPauseNotice = null;
         if (!this.indicator) return;
         this.indicator.classList.remove("reading", "error");
         if (state === 'reading') {
