@@ -29,6 +29,12 @@ try {
         assert.equal(result.text, title + (pause ? '\n' : '') + body, separator);
         assert.equal(result.chunks.length, pause ? 2 : 1, separator);
     }
+    await page.setContent('<div>表の見出しです<br><canvas width="540" height="300"></canvas><br>次の項目です</div>');
+    const region = await page.evaluate(() => VVRadioDomText.collectRegionText(
+        { x: 0, y: 0, width: 560, height: 370 }));
+    assert.equal(region.ok, false);
+    assert.equal(region.mixed.gridOnly, true);
+    assert.deepEqual(region.mixed.parts, ['表の見出しです', '次の項目です']);
     console.log('region-breaks-browser: ok');
 } finally {
     await browser.close();

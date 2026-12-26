@@ -125,6 +125,9 @@ jobs:
       - name: OCR表のセル順と読み上げ境界の回帰検査
         run: node tests/ocr-grid.test.js
 
+      - name: 見出しだけに縦罫線のある表の読み上げ境界
+        run: node tests/ocr-header-grid.test.js
+
       - name: 短い縦書き列での仮名の脱落と誤挿入の防止
         run: node tests/ocr-vertical-omission.test.js
 

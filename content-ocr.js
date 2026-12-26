@@ -195,7 +195,7 @@ content.parts.ocr = {
             // 抽出中に別の範囲選択が始まった、または拡張コンテキストが停止した場合、
             // 古い結果を読み上げない。
             if (!this.active || generation !== this.regionReadGeneration) return;
-            if (result && result.ok && result.text) {
+            if (result && (result.ok || result.mixed?.gridOnly) && result.text) {
                 // 段落の切れ目はDOM構造から正確に分かっているので、改行のまま渡して
                 // 合成側で「間」にしてもらう（OCR経路と同じ扱い）。
                 if (result.mixed) {
@@ -203,6 +203,7 @@ content.parts.ocr = {
                     this.requestRegionOcr(rect, {
                         fallback: this.cleanMessage(result.text),
                         images,
+                        ...(result.mixed.gridOnly && { gridOnly: true }),
                         parts: parts.map(part => this.cleanMessage(part))
                     }, regionId);
                 } else {

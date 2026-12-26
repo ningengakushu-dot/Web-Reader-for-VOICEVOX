@@ -224,6 +224,7 @@ async function readMixedRegion(canvas, selection, scale, mixed, getOcrWorker) {
                 continue;
             }
         }
+        if (mixed.gridOnly) return null;
         const layout = findOcrIllustrationLayout(crop);
         if (!layout?.panels?.length && !layout?.callouts) continue;
         worker ??= await getOcrWorker("jpn");
@@ -241,7 +242,7 @@ async function readMixedRegion(canvas, selection, scale, mixed, getOcrWorker) {
         const result = await recognizeOcrIllustration(layout, grayscale, primary, worker, budget);
         if (result?.text) labels[i] = cleanForSpeech(normalizeOcrText(result.text));
     }
-    if (!labels.some(Boolean)) return mixed.fallback;
+    if (!labels.some(Boolean)) return mixed.gridOnly ? null : mixed.fallback;
     const text = joinMixedRegion(mixed.parts, labels);
     return text && text.length <= 200000 ? text : mixed.fallback;
 }
@@ -297,8 +298,10 @@ async function recognizeRegion({ dataUrl, rect, viewportWidth, tabId, requestId,
                 if (error.isOcrTimeout) runtime.workers.terminate();
                 text = mixed.fallback;
             }
-            complete({ text });
-            return;
+            if (text !== null) {
+                complete({ text });
+                return;
+            }
         }
 
         // 組版方向（横書き/縦書き）を自動判定して認識する。
