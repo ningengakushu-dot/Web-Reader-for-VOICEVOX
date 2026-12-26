@@ -1167,12 +1167,114 @@ function eraseOcrIllustrationOutlines(canvas, mask, background) {
     return out;
 }
 
+function gridTextBands(mask, width, x0, y0, x1, y1) {
+    const bands = [];
+    for (let y = y0; y < y1; y++) {
+        let count = 0, first = x1, last = x0;
+        for (let x = x0; x < x1; x++) {
+            if (!mask[y * width + x]) continue;
+            first = Math.min(first, x);
+            last = Math.max(last, x);
+            count++;
+        }
+        if (count < 2) continue;
+        const band = bands.at(-1);
+        if (!band || y > band.y1 + 1) {
+            bands.push({ y0: y, y1: y + 1, x0: first, x1: last + 1 });
+        } else {
+            band.y1 = y + 1;
+            band.x0 = Math.min(band.x0, first);
+            band.x1 = Math.max(band.x1, last + 1);
+        }
+    }
+    return bands;
+}
+
+// 見出しにだけ縦罫線のある表。列を延長できるのは、薄い横線で
+// 行を特定でき、全行で同じ位置に列間の空白がある場合に限る。
+function findHeaderGrid(pixels, mask, width, height) {
+    if (width < 200 || height < 100) return null;
+    // 縮小表示で縦線の濃さが白地から30階調まで低下した。
+    // 文字のインク判定には使わず、揃った縦線だけを探す。
+    const lines = new Uint8Array(mask.length);
+    for (let i = 0; i < mask.length; i++) {
+        lines[i] = pixels[4 * i + 3] === 255 && pixels[4 * i + 1] < 231 ? 1 : 0;
+    }
+    const groups = [];
+    forEachOcrInkRun(lines, width, height, false, (start, end, x) => {
+        if (end - start < 24 || start > height / 3 || end > height / 2) return;
+        let group = groups.find(g => Math.abs(g.start - start) <= 2 && Math.abs(g.end - end) <= 2);
+        if (!group) {
+            if (groups.length >= 64) return;
+            group = { start, end, cols: [] };
+            groups.push(group);
+        }
+        if (!group.cols.length || x - group.cols.at(-1) > 3) group.cols.push(x);
+    });
+    const header = groups.find(({ cols }) => cols.length >= 5 && cols.length <= 13
+        && cols.at(-1) - cols[0] >= width * 0.85);
+    if (!header) return null;
+    const { start, end, cols } = header;
+    const left = cols[0], right = cols.at(-1);
+    // 横罫線は背景との差が10階調しかない箇所がある。上下の背景と
+    // 比べ、見出しの幅の9割以上で暗くなる行だけを使う。
+    const rows = [];
+    const offset = 3 * width * 4;
+    for (let y = end; y < height - 3; y++) {
+        let count = 0;
+        for (let x = left; x < right; x++) {
+            const i = 4 * (y * width + x) + 1;
+            if (pixels[i] + 6 < Math.min(pixels[i - offset], pixels[i + offset])) count++;
+        }
+        if (count < (right - left) * 0.9) continue;
+        if (rows.length && y <= rows.at(-1).hi + 1) rows.at(-1).hi = y + 1;
+        else rows.push({ lo: y, hi: y + 1 });
+    }
+    if (rows.length < 4 || rows.length > 12 || rows[0].lo - end > 16) return null;
+    // 表の左右に別の文章があると、列の範囲外の文章を落としてしまう。
+    for (let y = end; y < height; y++) {
+        const offset = y * width;
+        if (mask.subarray(offset + Math.min(width, right + 4), offset + width).includes(1)) return null;
+        // 選択用の丸印を含む表では、左余白に小さな印が1行につき1つだけある。
+        if (left > end - start + 4 && mask.subarray(offset, offset + left - (end - start)).includes(1)) return null;
+    }
+    const title = gridTextBands(mask, width, 0, 0, width, start - 3);
+    const boxes = title.filter(band => band.y1 - band.y0 >= 6).map(band => ({ bands: [band] }));
+    const titleCount = boxes.length;
+    for (let r = 0; r <= rows.length; r++) {
+        const y0 = r ? rows[r - 1].hi + 2 : start - 3;
+        const y1 = (rows[r]?.lo ?? height) - 2;
+        if (y1 - y0 < 16 || y1 - y0 > 3 * (end - start)) return null;
+        const before = boxes.length;
+        for (let i = 1; i < cols.length; i++) {
+            const x = cols[i - 1], next = cols[i];
+            if (next - x < 24) return null;
+            if (r) {
+                for (let y = y0; y < y1; y++) {
+                    if (mask[y * width + x]) return null;
+                }
+            }
+            const bands = gridTextBands(mask, width, x + 3, y0, next - 2, y1)
+                .filter(band => band.y1 - band.y0 >= 6);
+            if (bands.length) boxes.push({ bands });
+        }
+        if (boxes.length - before < 3) return null;
+    }
+    return { boxes, background: 255, titleCount, headerGrid: true };
+}
+
 // 全幅の認識では、複数行のセルと隣のセルが確信度90以上でも混線する。
 // 原画像から閉じた格子を確認し、上下の本文も独立した領域に残す。
 function findOcrGrid(canvas) {
     const { width, height } = canvas;
     if (width < 100 || height < 60 || width * height > OCR_ILLUSTRATION_MAX_AREA) return null;
-    const { mask, background } = buildOcrInkMask(readOcrCanvasPixels(canvas), width, height);
+    const pixels = readOcrCanvasPixels(canvas);
+    const { mask, background } = buildOcrInkMask(pixels, width, height);
+    return findClosedGrid(mask, width, height, background)
+        || (background ? findHeaderGrid(pixels, mask, width, height) : null);
+}
+
+function findClosedGrid(mask, width, height, background) {
     const rules = (horizontal, minLength) => {
         const lines = [];
         forEachOcrInkRun(mask, width, height, horizontal, (start, end, line) => {
@@ -1200,25 +1302,7 @@ function findOcrGrid(canvas) {
     const boxes = [];
     let multiline = false;
     function add(x0, y0, x1, y1, cell) {
-        const bands = [];
-        for (let y = y0; y < y1; y++) {
-            let count = 0, first = x1, last = x0;
-            for (let x = x0; x < x1; x++) {
-                if (!mask[y * width + x]) continue;
-                first = Math.min(first, x);
-                last = Math.max(last, x);
-                count++;
-            }
-            if (count < 2) continue;
-            const band = bands.at(-1);
-            if (!band || y > band.y1 + 1) {
-                bands.push({ y0: y, y1: y + 1, x0: first, x1: last + 1 });
-            } else {
-                band.y1 = y + 1;
-                band.x0 = Math.min(band.x0, first);
-                band.x1 = Math.max(band.x1, last + 1);
-            }
-        }
+        const bands = gridTextBands(mask, width, x0, y0, x1, y1);
         // 罫線の外縁に残るアンチエイリアスは独立した文字行ではない。
         if (bands[0]?.y1 <= y0 + 2) bands.shift();
         if (bands.at(-1)?.y0 >= y1 - 2) bands.pop();

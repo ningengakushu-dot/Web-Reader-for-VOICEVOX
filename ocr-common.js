@@ -1285,16 +1285,34 @@ function cleanForSpeech(text) {
 
 // 行内の折り返しは従来の正規化に任せ、確定したセル境界だけを合成単位として残す。
 async function recognizeOcrGrid(grid, gray, worker, budget) {
+    if (!grid.headerGrid) return recognizeGridBatch(grid.boxes, gray, worker, budget, grid.background);
+    // 全セルの幅を表題に合わせると余白だけで画素予算を超える。
+    const cells = [];
+    let confidence = 100;
+    const groups = [grid.boxes.slice(0, grid.titleCount), grid.boxes.slice(grid.titleCount)];
+    for (const boxes of groups) {
+        if (!boxes.length) continue;
+        const result = await recognizeGridBatch(boxes, gray, worker, budget, grid.background, true);
+        if (!result) return null;
+        cells.push(...result.cells);
+        confidence = Math.min(confidence, result.confidence);
+    }
+    return { cells, text: cells.join("\n\n"), confidence };
+}
+
+async function recognizeGridBatch(boxes, gray, worker, budget, background, headerGrid = false) {
     // セルごとの認識では、ブラウザーで小さな見出しにも各1秒以上を要した。
     // 行間を確保した一枚の画像で認識し、座標で各行を元のセルに戻す。
     const strips = [];
+    // 実測の幅1334pxでは1.5倍。1067pxの縮小表示でも同程度の字高にそろえる。
+    const scale = headerGrid ? Math.max(1.5, Math.min(2, 2000 / gray.width)) : 1.5;
     const gap = 16;
     let width = 0, height = gap;
-    for (const [cell, box] of grid.boxes.entries()) {
+    for (const [cell, box] of boxes.entries()) {
         for (const band of box.bands) {
             const w = band.x1 - band.x0, h = band.y1 - band.y0;
-            if (h < 6 || strips.length >= 64) return null;
-            const dw = Math.round(w * 1.5), dh = Math.round(h * 1.5);
+            if (h < 6 || strips.length >= (headerGrid ? 96 : 64)) return null;
+            const dw = Math.round(w * scale), dh = Math.round(h * scale);
             strips.push({ cell, x: band.x0, y: band.y0, w, h, dw, dh, top: height });
             width = Math.max(width, dw + gap * 2);
             height += dh + gap;
@@ -1303,7 +1321,7 @@ async function recognizeOcrGrid(grid, gray, worker, budget) {
     if (width * height > 2_000_000 || height > 8192 || width > 8192) return null;
     if (budget && (!budget.remaining || Date.now() >= budget.deadline)) return null;
     const { canvas, ctx } = createSmoothOcrCanvas(width, height);
-    ctx.fillStyle = grid.background ? "white" : "black";
+    ctx.fillStyle = background ? "white" : "black";
     ctx.fillRect(0, 0, width, height);
     for (const strip of strips) {
         const { x, y, w, h, dw, dh, top } = strip;
@@ -1314,10 +1332,14 @@ async function recognizeOcrGrid(grid, gray, worker, budget) {
     const lines = [];
     forEachOcrLine(data.blocks, line => lines.push(line));
     if (lines.length !== strips.length || !(data.confidence >= 70)) return null;
-    const cells = grid.boxes.map(() => []);
+    // 縦線が見出しだけの表で、位置の合う78行のうち短い記号等に確信度0があった。
+    // 1行で表全体を混線した全文認識へ戻さず、各画像で半数以上の行に従来の
+    // 確信度を要求する。全行の座標照合と全体の確信度は共通。
+    if (headerGrid && lines.filter(line => line.confidence >= 60).length < lines.length / 2) return null;
+    const cells = boxes.map(() => []);
     for (const [i, strip] of strips.entries()) {
         const line = lines[i];
-        if (!line.bbox || !line.text?.trim() || !(line.confidence >= 60)) return null;
+        if (!line.bbox || !line.text?.trim() || (!headerGrid && !(line.confidence >= 60))) return null;
         const center = (line.bbox.y0 + line.bbox.y1) / 2;
         if (!(center >= strip.top && center < strip.top + strip.dh)) return null;
         cells[strip.cell].push(line.text.trim());
