@@ -11,8 +11,8 @@ const context = vm.createContext({
 vm.runInContext(source, context);
 const { findOcrGrid, recognizeOcrGrid, gridSpeechText } = context;
 
-function specimen(cols, { broken, side, single, tight } = {}) {
-    const width = cols * 92 + 21, height = tight ? 101 : 161;
+function specimen(cols, { broken, side, single, tight, dense, gap = 0 } = {}) {
+    const width = cols * 92 + 21, height = dense ? 433 : tight ? 101 : 161;
     const top = tight ? 0 : 30;
     const pixels = new Uint8ClampedArray(width * height * 4).fill(255);
     function rect(x, y, w, h) {
@@ -27,15 +27,20 @@ function specimen(cols, { broken, side, single, tight } = {}) {
         rect(18, 5, 56, 12);
         rect(22, 140, 38, 12);
     }
-    for (const y of [0, 32, 100]) rect(10, top + y, cols * 92 + 1, 1);
+    const rows = dense ? [0, 32, 100, 132, 200, 232, 300, 332, 400, 432] : [0, 32, 100];
+    for (const y of rows) rect(10, top + y, cols * 92 + 1, 1);
     for (let i = 0; i <= cols; i++) {
         const x = 10 + i * 92;
-        rect(x, top, 1, broken && i === 1 ? 50 : 101);
+        rect(x, top, 1, broken && i === 1 ? 50 : rows.at(-1) + 1);
         if (i === cols) break;
-        rect(x + 6, top + 8, 26, 14);
-        rect(x + 6, top + 40, 74, 14);
-        if (!single && !i) rect(x + 6, top + 64, 44, 14);
+        for (const y of rows.slice(0, -1)) {
+            rect(x + 6, top + y + 8, 26, 14);
+            if (!single && !i && y === 32) rect(x + 6, top + 64, 44, 14);
+        }
     }
+    if (dense) rect(101, 0, 1, 32);
+    const mid = (rows.at(-1) * width + Math.floor(width / 2)) * 4;
+    pixels.fill(255, mid, mid + gap * 4);
     if (side) rect(1, top + 10, 6, 18);
     return { width, height, getContext: () => ({ getImageData: () => ({ data: pixels }) }) };
 }
@@ -45,6 +50,16 @@ function specimen(cols, { broken, side, single, tight } = {}) {
     assert.equal(findOcrGrid(specimen(2, { side: true })), null);
     assert.equal(findOcrGrid(specimen(2, { single: true })), null);
     assert.equal(findOcrGrid(specimen(4, { tight: true })).boxes.length, 8);
+    const dense = { tight: true, dense: true };
+    const boxes = findOcrGrid(specimen(6, { ...dense, gap: 1 })).boxes;
+    assert.equal(boxes.length, 54);
+    assert.equal(boxes[0].bands[0].x1, 42);
+    for (const [i, box] of boxes.entries()) {
+        assert.equal(box.bands[0].x0, 16 + (i % 6) * 92);
+        assert.equal(box.bands[0].y0, Math.floor(i / 12) * 100 + (i % 12 < 6 ? 8 : 40));
+    }
+    assert.equal(findOcrGrid(specimen(6, { ...dense, gap: 2 })), null);
+    assert.equal(findOcrGrid(specimen(33, { tight: true })), null);
     const grid = findOcrGrid(specimen(2));
     assert.deepEqual(Array.from(grid.boxes, box => box.bands.length), [1, 1, 1, 2, 1, 1]);
     const text = ["開催予定", "会場", "時間", "北地区の", "公民館", "午前九時", "以上です。"];

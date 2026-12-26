@@ -1175,11 +1175,19 @@ function findOcrGrid(canvas) {
     const { mask, background } = buildOcrInkMask(readOcrCanvasPixels(canvas), width, height);
     const rules = (horizontal, minLength) => {
         const lines = [];
+        // 拡大表示で外枠の途中の1画素が背景色になっても、同じ走査線の
+        // 隣り合う2区間だけをつなぐ。文字抽出用のマスクは変更しない。
+        let lastLine = -1, lastStart, lastEnd;
         forEachOcrInkRun(mask, width, height, horizontal, (start, end, line) => {
-            if (end - start < minLength) return;
+            const from = line === lastLine && start === lastEnd + 1 ? lastStart : start;
+            lastLine = line;
+            lastStart = start;
+            lastEnd = end;
+            if (end - from < minLength) return;
+            start = from;
             const prev = lines.at(-1);
-            if (prev && prev.hi === line) {
-                prev.hi++;
+            if (prev && (prev.hi === line || prev.hi === line + 1)) {
+                prev.hi = line + 1;
                 prev.start = Math.min(prev.start, start);
                 prev.end = Math.max(prev.end, end);
             } else lines.push({ lo: line, hi: line + 1, start, end });
@@ -1191,11 +1199,21 @@ function findOcrGrid(canvas) {
     const top = rows[0].lo, bottom = rows.at(-1).hi;
     if (bottom - top < height * 0.45) return null;
     const cols = rules(false, (bottom - top) * 0.9);
-    if (cols.length < 3 || (cols.length - 1) * (rows.length - 1) > 24) return null;
+    // セル数も認識用画像の上限（64文字行）に合わせ、実際の行数と面積は合成前に検査する。
+    if (cols.length < 3 || (cols.length - 1) * (rows.length - 1) > 64) return null;
     const left = cols[0].lo, right = cols.at(-1).hi;
     const spans = (lines, start, end) => lines.every(line =>
         Math.abs(line.start - start) <= 3 && Math.abs(line.end - end) <= 3);
     if (!spans(rows, left, right) || !spans(cols, top, bottom)) return null;
+
+    // 色付きの見出しだけ縦罫線の縁が1画素太くなり、縦棒として読まれた。
+    // セルの上下を完全につなぐ場合だけ、その縁を文字領域から外す。
+    function spansCell(x, y0, y1) {
+        for (let y = y0; y < y1; y++) {
+            if (!mask[y * width + x]) return false;
+        }
+        return true;
+    }
 
     const boxes = [];
     let multiline = false;
@@ -1238,7 +1256,9 @@ function findOcrGrid(canvas) {
         for (let c = 1; c < cols.length; c++) {
             const x0 = cols[c - 1].hi, x1 = cols[c].lo;
             if (x1 - x0 < 20) return null;
-            add(x0, y0, x1, y1, true);
+            const start = spansCell(x0, y0, y1) ? x0 + 1 : x0;
+            const end = spansCell(x1 - 1, y0, y1) ? x1 - 1 : x1;
+            add(start, y0, end, y1, true);
         }
     }
     add(0, bottom, width, height, false);
