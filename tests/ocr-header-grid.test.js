@@ -11,8 +11,8 @@ for (const name of ["ocr-image.js", "ocr-refine.js", "ocr-common.js", "backgroun
 }
 const { findOcrGrid, recognizeOcrGrid, gridSpeechText, splitText } = context;
 
-function specimen({ crossed, missing, side } = {}) {
-    const width = 420, height = 256;
+function specimen({ crossed, missing, side, extended, tall } = {}) {
+    const width = 420, height = tall ? 344 : 256;
     const data = new Uint8ClampedArray(width * height * 4).fill(255);
     function paint(x, y, w, h, gray = 40) {
         for (let j = y; j < y + h; j++) {
@@ -25,8 +25,8 @@ function specimen({ crossed, missing, side } = {}) {
     paint(20, 4, 60, 10);
     paint(20, 22, 310, 10);
     for (let x = 10; x <= 410; x += 100) paint(x, 40, 1, 32, 210);
-    for (let y = 80; y <= 212; y += 44) {
-        if (!missing || y !== 124) paint(10, y, 401, 1, 245);
+    for (let y = 80; y <= height - 44; y += 44) {
+        if (!missing || y !== 124) paint(10, y, 401, 1, extended && y === 124 ? 100 : 245);
     }
     for (let x = 20; x < 410; x += 100) {
         paint(x, 50, 48, 10);
@@ -42,6 +42,31 @@ function specimen({ crossed, missing, side } = {}) {
     for (const option of ["crossed", "missing", "side"]) {
         assert.equal(findOcrGrid(specimen({ [option]: true })), null, option);
     }
+    // 表題を外し、左3列を下罫線の直後まで、または最終行まで囲む。
+    function partial(options, bottom = 218) {
+        const source = specimen(options);
+        const src = source.getContext().getImageData().data;
+        const width = 320, height = bottom - 34;
+        const data = new Uint8ClampedArray(width * height * 4);
+        for (let y = 0; y < height; y++) {
+            const offset = (y + 34) * source.width * 4;
+            data.set(src.subarray(offset, offset + width * 4), y * width * 4);
+        }
+        return findOcrGrid({ width, height, getContext: () => ({ getImageData: () => ({ data }) }) });
+    }
+    for (const bottom of [218, 254]) {
+        const part = partial({}, bottom);
+        assert.equal(part?.boxes.length, bottom === 218 ? 12 : 15);
+        assert.equal(part.titleCount, 0);
+        assert.equal(part.boxes[4].bands.length, 2);
+    }
+    const selected = partial({ extended: true, tall: true }, 305);
+    assert.equal(selected.boxes.length, 18);
+    assert.deepEqual(Array.from(selected.boxes, box => box.bands[0].x0),
+        Array.from({ length: 6 }, () => [20, 120, 220]).flat());
+    assert.equal(partial({ crossed: true }), null);
+    assert.equal(partial({ missing: true }), null);
+    assert.equal(partial({}, 227), null);
     const grid = findOcrGrid(specimen());
     assert.equal(grid.titleCount, 2);
     assert.equal(grid.boxes.length, 22);

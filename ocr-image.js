@@ -1211,7 +1211,7 @@ function findHeaderGrid(pixels, mask, width, height) {
         }
         if (!group.cols.length || x - group.cols.at(-1) > 3) group.cols.push(x);
     });
-    const header = groups.find(({ cols }) => cols.length >= 5 && cols.length <= 13
+    const header = groups.find(({ cols }) => cols.length >= 4 && cols.length <= 13
         && cols.at(-1) - cols[0] >= width * 0.85);
     if (!header) return null;
     const { start, end, cols } = header;
@@ -1233,6 +1233,8 @@ function findHeaderGrid(pixels, mask, width, height) {
     if (rows.length < 4 || rows.length > 12 || rows[0].lo - end > 16) return null;
     // 表の左右に別の文章があると、列の範囲外の文章を落としてしまう。
     for (let y = end; y < height; y++) {
+        // 列の途中まで囲むと、確定済みの横罫線だけは列の外へ続く。
+        if (rows.some(row => row.lo <= y && y < row.hi)) continue;
         const offset = y * width;
         if (mask.subarray(offset + Math.min(width, right + 4), offset + width).includes(1)) return null;
         // 選択用の丸印を含む表では、左余白に小さな印が1行につき1つだけある。
@@ -1242,7 +1244,11 @@ function findHeaderGrid(pixels, mask, width, height) {
     const boxes = title.filter(band => band.y1 - band.y0 >= 6).map(band => ({ bands: [band] }));
     const titleCount = boxes.length;
     for (let r = 0; r <= rows.length; r++) {
-        const y0 = r ? rows[r - 1].hi + 2 : start - 3;
+        // 下罫線まで囲んだとき、線の下に文字がなければ次の行はない。
+        // 途中で切れた文字がある場合は表として採用せず、通常の認識に戻す。
+        if (r === rows.length && height - rows.at(-1).hi < 16
+            && !mask.subarray(rows.at(-1).hi * width).includes(1)) break;
+        const y0 = r ? rows[r - 1].hi + 2 : Math.max(0, start - 3);
         const y1 = (rows[r]?.lo ?? height) - 2;
         if (y1 - y0 < 16 || y1 - y0 > 3 * (end - start)) return null;
         const before = boxes.length;
