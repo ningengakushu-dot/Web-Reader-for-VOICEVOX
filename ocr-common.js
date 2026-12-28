@@ -693,7 +693,7 @@ async function recognizeOcrIllustration(layout, grayscale, primary, worker, budg
  * @param {(lang: string) => Promise<object>} workerProvider ワーカーを返す関数（キャッシュは呼び出し側）
  * @returns {Promise<{text: string, confidence: number}>} text は処理後の生テキスト（整形は呼び出し側）
  */
-async function recognizeWithOrientation(sourceCanvas, workerProvider, { skipGrid = false } = {}) {
+async function recognizeWithOrientation(sourceCanvas, workerProvider) {
     // 前回の認識がタイムアウトでworkerごと破棄された場合、目印を閉じる finally が
     // 実行されないまま残ることがある（recognizeが永遠に解決しない）。要求は
     // 呼び出し側で直列化されているため、開始時に必ず初期化して誤標識を防ぐ。
@@ -715,7 +715,7 @@ async function recognizeWithOrientation(sourceCanvas, workerProvider, { skipGrid
     const unpaddedGrayCanvas = removeOcrRuleLines(grayscale);
     const paddedInput = padOcrCanvasToMargin(unpaddedGrayCanvas, OCR_INPUT_PAD_PX);
     // 罫線除去済みのキャンバスからは行と列の対応を復元できない。
-    const grid = skipGrid ? null : findOcrGrid(sourceCanvas);
+    const grid = findOcrGrid(sourceCanvas);
     if (grid) {
         const worker = await workerProvider("jpn");
         const table = await recognizeOcrGrid(grid, grayscale, worker);
@@ -1288,6 +1288,34 @@ async function recognizeOcrGrid(grid, gray, worker, budget) {
     if (!grid.headerGrid) return recognizeGridBatch(grid.boxes, gray, worker, budget, grid.background);
     // 検出用の縮小画像を再拡大すると細い線が消える。文字は元画像から直接切り出す。
     const probe = grid.source;
+    if (probe && gray.width <= probe.width * 2 && gray.height <= probe.height * 2 && !budget) {
+        // 長文に合わせて全行を並べると余白だけで画素上限を超える。
+        // 最大幅の半分以下のセルを分け、全グループの照合が成功した時だけ元順に戻す。
+        const rx = gray.width / probe.width, ry = gray.height / probe.height;
+        const boxes = grid.boxes.map(box => ({ bands: box.bands.map(b => ({
+            x0: Math.round(b.x0 * rx), x1: Math.round(b.x1 * rx),
+            y0: Math.round(b.y0 * ry), y1: Math.round(b.y1 * ry)
+        })) }));
+        const body = boxes.slice(grid.titleCount);
+        const widths = body.map(box => Math.max(...box.bands.map(b => b.x1 - b.x0)));
+        const max = Math.max(...widths);
+        const wide = body.filter((_, i) => widths[i] > max / 2);
+        const groups = [boxes.slice(0, grid.titleCount), wide,
+            body.filter((_, i) => widths[i] <= max / 2)];
+        const byBox = new Map();
+        let confidence = 100;
+        for (const group of groups) {
+            if (!group.length) continue;
+            const result = await recognizeGridBatch(group, gray, worker, budget, grid.background, true, null, group === wide);
+            if (!result) break;
+            confidence = Math.min(confidence, result.confidence);
+            group.forEach((box, i) => byBox.set(box, result.cells[i]));
+        }
+        if (byBox.size === boxes.length) {
+            const cells = boxes.map(box => byBox.get(box));
+            return { cells, text: cells.join("\n\n"), confidence };
+        }
+    }
     // 全セルの幅を表題に合わせると余白だけで画素予算を超える。
     const cells = [];
     let confidence = 100;
@@ -1392,7 +1420,7 @@ async function refineGridLines(gray, original, strips, lines, worker, budget) {
     for (const [i, candidates] of groups) lines[i] = chooseGridLine(lines[i], candidates);
 }
 
-async function recognizeGridBatch(boxes, gray, worker, budget, background, headerGrid = false, probe) {
+async function recognizeGridBatch(boxes, gray, worker, budget, background, headerGrid = false, probe, wide = false) {
     // セルごとの認識では、ブラウザーで小さな見出しにも各1秒以上を要した。
     // 行間を確保した一枚の画像で認識し、座標で各行を元のセルに戻す。
     const strips = [];
@@ -1402,7 +1430,7 @@ async function recognizeGridBatch(boxes, gray, worker, budget, background, heade
         // 部分選択の幅は字の大きさを表さない。行高中央値16pxの実測で、
         // 2倍だと行名が崩れた。小さい文字の拡大は残し、中央値28pxで頭打ちにする。
         const heights = boxes.flatMap(box => box.bands.map(b => b.y1 - b.y0)).sort((a, b) => a - b);
-        scale = Math.max(1.5, Math.min(2, 2000 / (probe?.width ?? gray.width), 28 / heights[Math.floor(heights.length / 2)]));
+        scale = Math.max(1.5, Math.min(2, wide ? 2 : 2000 / (probe?.width ?? gray.width), 28 / heights[Math.floor(heights.length / 2)]));
     }
     const gap = 16;
     let width = 0, height = gap;
@@ -1444,7 +1472,7 @@ async function recognizeGridBatch(boxes, gray, worker, budget, background, heade
         if (!(center >= strip.top && center < strip.top + strip.dh)) return null;
     }
     // 表題や1行だけの画像で追加認識のために本文の予算を消費しない。
-    if (headerGrid && boxes.length >= 3) await refineGridLines(gray, canvas, strips, lines, worker, budget);
+    if (headerGrid && !wide && boxes.length >= 3) await refineGridLines(gray, canvas, strips, lines, worker, budget);
     for (const [i, strip] of strips.entries()) {
         cells[strip.cell].push(lines[i].text.trim());
     }

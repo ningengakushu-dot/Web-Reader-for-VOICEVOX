@@ -216,6 +216,12 @@ async function readMixedRegion(canvas, selection, scale, mixed, getOcrWorker) {
         const crop = cropToOcrCanvas(canvas, x, y, width, height);
         const evidence = mixed.images.length === 1 && !mixed.gridOnly ? {} : null;
         const grid = findOcrGrid(crop, evidence);
+        if (evidence?.openTable) {
+            // 開放表は単独時と同じくセルの照合に失敗したら画像だけを通常認識する。
+            const data = await recognizeWithOrientation(crop, getOcrWorker);
+            labels[i] = data.cells ? gridSpeechText(data.cells) : cleanForSpeech(normalizeOcrText(data.text));
+            continue;
+        }
         if (grid) {
             worker ??= await getOcrWorker("jpn");
             budget ??= createIllustrationBudget();
@@ -226,13 +232,6 @@ async function readMixedRegion(canvas, selection, scale, mixed, getOcrWorker) {
             }
         }
         if (mixed.gridOnly) return null;
-        if (evidence?.openTable) {
-            // 表外の本文はDOMのまま残す。範囲全体を再認識すると本文まで崩れる。
-            // 同じ画像のセル照合は既に失敗したため繰り返さない。
-            const data = await recognizeWithOrientation(crop, getOcrWorker, { skipGrid: true });
-            labels[i] = cleanForSpeech(normalizeOcrText(data.text));
-            continue;
-        }
         const layout = findOcrIllustrationLayout(crop);
         if (!layout?.panels?.length && !layout?.callouts) continue;
         worker ??= await getOcrWorker("jpn");

@@ -164,5 +164,23 @@ function specimen({ crossed, missing, side, extended, tall } = {}) {
         assert.equal(await recognizeOcrGrid(grid, gray, worker(mode)), null);
     }
     assert.equal(await recognizeOcrGrid(grid, gray, worker(), { remaining: 1, deadline: Infinity }), null);
+    // 長文・短文を別々に認識しても、表題を含む元の位置に戻す。
+    const batch = context.recognizeGridBatch;
+    const paired = {
+        headerGrid: true, titleCount: 1, source: { width: 400, height: 200 },
+        boxes: [300, 40, 200, 35, 180].map((w, i) => ({
+            bands: [{ x0: 0, x1: w, y0: i * 20, y1: i * 20 + 12 }]
+        }))
+    };
+    const seen = [];
+    context.recognizeGridBatch = async boxes => {
+        const cells = boxes.map(b => String(b.bands[0].y0));
+        seen.push(cells.join(","));
+        return { cells, confidence: 90 };
+    };
+    const regrouped = await recognizeOcrGrid(paired, { width: 600, height: 300 }, worker());
+    assert.deepEqual(seen, ["0", "60,120", "30,90"]);
+    assert.equal(regrouped.cells.join(","), "0,30,60,90,120");
+    context.recognizeGridBatch = batch;
     console.log("header grid reading: passed");
 })().catch(error => { console.error(error); process.exitCode = 1; });
