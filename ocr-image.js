@@ -1381,9 +1381,9 @@ function findClosedGrid(mask, width, height, background, evidence) {
     const top = rows[0].lo, bottom = rows.at(-1).hi;
     if (bottom - top < height * 0.45) return null;
     const cols = rules(false, (bottom - top) * 0.9);
-    // 外側の縦線が片側だけ欠けた表はセルを確定できない。全横線の端と
-    // 縦線が揃い、各区画に文字があるときだけ本文間の画像を全面認識する。
-    if (evidence && cols.length >= 2 && cols.length * (rows.length - 1) <= 64
+    // 片側の外枠が開いていても、全横線の端と列間の線が揃い、
+    // 全区画に文字があれば、横線の端を幅ゼロの外枠として検査できる。
+    if (cols.length >= 2 && cols.length * (rows.length - 1) <= 64
         && cols.every(c => Math.abs(c.start - top) <= 3 && Math.abs(c.end - bottom) <= 3)
         && rows.every(r => Math.abs(r.start - rows[0].start) <= 3 && Math.abs(r.end - rows[0].end) <= 3)) {
         const edges = cols.map(c => c.lo);
@@ -1393,7 +1393,12 @@ function findClosedGrid(mask, width, height, background, evidence) {
         if (edges.length > cols.length && rows.slice(1).every((row, i) =>
             edges.slice(1).every((x, j) => x - edges[j] >= 20 &&
                 gridTextBands(mask, width, edges[j] + 3, rows[i].hi, x - 2, row.lo)
-                    .some(b => b.y1 - b.y0 >= 6)))) evidence.openTable = true;
+                    .some(b => b.y1 - b.y0 >= 6)))) {
+            if (evidence) evidence.openTable = true;
+            const boundary = { start: top, end: bottom };
+            if (edges[0] === first && first < cols[0].lo - 3) cols.unshift({ ...boundary, lo: first, hi: first });
+            else cols.push({ ...boundary, lo: last, hi: last });
+        }
     }
     if (cols.length < 3 || (cols.length - 1) * (rows.length - 1) > 24) return null;
     const left = cols[0].lo, right = cols.at(-1).hi;

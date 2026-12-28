@@ -143,6 +143,18 @@ function specimen({ crossed, missing, side, extended, tall } = {}) {
             return { data: { confidence: 82, blocks: [{ paragraphs: [{ lines }] }] } };
         } };
     }
+    const line = (text, confidence) => ({ text, confidence });
+    const weak = line("A1区", 64), strong = line("AI区", 84);
+    assert.equal(context.chooseGridLine(weak, [strong, line("A1区", 32)]), strong);
+    assert.equal(context.chooseGridLine(strong, [weak]), strong);
+    assert.equal(context.chooseGridLine(weak, [line("全く別の文章", 98)]), weak);
+    assert.equal(context.chooseGridLine(weak, [line("A1", 95)]), weak);
+    assert.equal(context.chooseGridLine(weak, []), weak);
+    const note = line("案内(ひがし口", 82);
+    const doubled = line("案内(ひかがし口)", 90);
+    assert.equal(context.chooseGridLine(note, [doubled]), note);
+    assert.equal(context.chooseGridLine(note, [doubled, line("案内(ひかし口", 84)]).text, "案内(ひかし口)");
+    assert.equal(context.chooseGridLine(line("アカウント", 65), [line("アウント", 93)]).text, "アカウント");
     const gray = { width: 420 };
     const result = await recognizeOcrGrid(grid, gray, worker());
     assert.deepEqual(Array.from(splitText(gridSpeechText(result.cells))), [

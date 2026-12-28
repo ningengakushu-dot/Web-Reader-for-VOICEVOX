@@ -42,7 +42,11 @@ function specimen(cols, { open, broken, side, single, tight } = {}) {
 
 (async () => {
     const evidence = {};
-    assert.equal(findOcrGrid(specimen(2, { open: true }), evidence), null);
+    const open = findOcrGrid(specimen(2, { open: true }), evidence);
+    assert.deepEqual(Array.from(open.boxes, box => box.bands.length), [1, 1, 1, 2, 1, 1]);
+    assert.equal(findOcrGrid(specimen(3, { open: true, tight: true })).boxes.length, 6);
+    assert.equal(findOcrGrid(specimen(2, { open: true, side: true })), null);
+    assert.equal(findOcrGrid(specimen(2, { open: true, single: true })), null);
     assert.equal(evidence.openTable, true);
     const invalid = {};
     assert.equal(findOcrGrid(specimen(2, { broken: true }), invalid), null);

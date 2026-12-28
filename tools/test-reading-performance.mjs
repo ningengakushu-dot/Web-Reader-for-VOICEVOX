@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -36,10 +36,9 @@ function escapeScript(source) {
     return source.replace(/<\/script/gi, "<\\/script");
 }
 
-function runDomCase(chrome, source, name) {
-    const temp = mkdtempSync(join(tmpdir(), "vvreader-dom-perf-"));
-    const htmlPath = join(temp, "case.html");
-    const profilePath = join(temp, "profile");
+const { chromium } = createRequire(new URL("./ocr-e2e/package.json", import.meta.url))("playwright-core");
+
+async function runDomCase(chrome, source, name) {
     const html = `<!doctype html>
 <meta charset="utf-8">
 <style>
@@ -68,6 +67,10 @@ ${escapeScript(source)}
 
   // 初回レイアウトのコストはDOM抽出そのものではないため、計測開始前に確定させる。
   const box = document.getElementById("selected").getBoundingClientRect();
+  // 初回描画待ちが yield 中に入り、走査を止めた間だけで250msを超えた。
+  // レイアウト確定だけでなく描画の機会を挟んでから実時計で測る。
+  await document.fonts.ready;
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   let pulseCount = 0;
   let maxPulseGapMs = 0;
   let lastPulse = performance.now();
@@ -102,38 +105,15 @@ ${escapeScript(source)}
   pre.textContent = JSON.stringify(report);
   document.body.replaceChildren(pre);
 </script>`;
-    writeFileSync(htmlPath, html, "utf8");
-
+    // 仮想時計では同期処理中に performance.now() が進まず、時間分割自体が無効になる。
+    const browser = await chromium.launch({ executablePath: chrome, headless: true });
     try {
-        const run = spawnSync(chrome, [
-            "--headless=new",
-            "--disable-gpu",
-            "--no-sandbox",
-            "--no-first-run",
-            "--no-default-browser-check",
-            `--user-data-dir=${profilePath}`,
-            "--virtual-time-budget=30000",
-            "--dump-dom",
-            pathToFileURL(htmlPath).href
-        ], {
-            encoding: "utf8",
-            maxBuffer: 4 * 1024 * 1024,
-            timeout: 60000
-        });
-        if (run.error) throw run.error;
-        if (run.status !== 0) throw new Error(`Chrome終了コード ${run.status}: ${run.stderr}`);
-        const match = /<pre id="result">([^<]+)<\/pre>/.exec(run.stdout);
-        if (!match) {
-            throw new Error(`${name}: DOM抽出テストが完了しませんでした\n`
-                + `stdout: ${run.stdout.slice(-2000)}\nstderr: ${run.stderr.slice(-2000)}`);
-        }
-        return JSON.parse(match[1]
-            .replaceAll("&quot;", "\"")
-            .replaceAll("&lt;", "<")
-            .replaceAll("&gt;", ">")
-            .replaceAll("&amp;", "&"));
+        const page = await browser.newPage();
+        page.on("pageerror", error => console.error(name, error));
+        await page.setContent(html);
+        return JSON.parse(await page.locator("#result").textContent({ timeout: 60000 }));
     } finally {
-        rmSync(temp, { recursive: true, force: true });
+        await browser.close();
     }
 }
 
@@ -254,19 +234,19 @@ async function testAudioBackpressure() {
 
 const chrome = findChrome();
 const currentSource = readFileSync(join(root, "dom-text.js"), "utf8");
-const current = runDomCase(chrome, currentSource, "current");
+const current = await runDomCase(chrome, currentSource, "current");
 assert.equal(current.ok, true);
 assert.equal(current.text, "精度確認用の文章一。\n精度確認用の文章二。");
 assert.ok(current.pulseCount > 0, "長いDOM抽出中もブラウザへ処理を返す");
 assert.ok(current.maxPulseGapMs < 250,
-    `メインスレッドの連続占有が長すぎます: ${current.maxPulseGapMs.toFixed(1)}ms`);
+    `タイマーの実行間隔が長すぎます: ${current.maxPulseGapMs.toFixed(1)}ms`);
 
 if (baselineRef) {
     const baselineSource = execFileSync(
         "git", ["show", `${baselineRef}:dom-text.js`],
         { cwd: root, encoding: "utf8", maxBuffer: 2 * 1024 * 1024 }
     );
-    const baseline = runDomCase(chrome, baselineSource, "baseline");
+    const baseline = await runDomCase(chrome, baselineSource, "baseline");
     assert.equal(current.text, baseline.text, "変更前後で抽出テキストが一致する");
     assert.equal(current.chars, baseline.chars, "変更前後で抽出文字数が一致する");
     console.log(JSON.stringify({ baseline, current }, null, 2));

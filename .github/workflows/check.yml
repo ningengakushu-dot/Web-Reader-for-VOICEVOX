@@ -35,6 +35,9 @@ jobs:
             echo "OK  $f"
           done
 
+      - name: DOM計測用のブラウザー操作ライブラリを準備
+        run: npm install --prefix tools/ocr-e2e --no-save --package-lock=false --ignore-scripts --no-audit --no-fund playwright-core@1.62.1
+
       - name: 読み上げ精度と負荷制御の回帰検査
         run: node tools/test-reading-performance.mjs
 

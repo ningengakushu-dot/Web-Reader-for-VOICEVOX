@@ -693,7 +693,7 @@ async function recognizeOcrIllustration(layout, grayscale, primary, worker, budg
  * @param {(lang: string) => Promise<object>} workerProvider ワーカーを返す関数（キャッシュは呼び出し側）
  * @returns {Promise<{text: string, confidence: number}>} text は処理後の生テキスト（整形は呼び出し側）
  */
-async function recognizeWithOrientation(sourceCanvas, workerProvider) {
+async function recognizeWithOrientation(sourceCanvas, workerProvider, { skipGrid = false } = {}) {
     // 前回の認識がタイムアウトでworkerごと破棄された場合、目印を閉じる finally が
     // 実行されないまま残ることがある（recognizeが永遠に解決しない）。要求は
     // 呼び出し側で直列化されているため、開始時に必ず初期化して誤標識を防ぐ。
@@ -715,7 +715,7 @@ async function recognizeWithOrientation(sourceCanvas, workerProvider) {
     const unpaddedGrayCanvas = removeOcrRuleLines(grayscale);
     const paddedInput = padOcrCanvasToMargin(unpaddedGrayCanvas, OCR_INPUT_PAD_PX);
     // 罫線除去済みのキャンバスからは行と列の対応を復元できない。
-    const grid = findOcrGrid(sourceCanvas);
+    const grid = skipGrid ? null : findOcrGrid(sourceCanvas);
     if (grid) {
         const worker = await workerProvider("jpn");
         const table = await recognizeOcrGrid(grid, grayscale, worker);
@@ -1286,14 +1286,15 @@ function cleanForSpeech(text) {
 // 行内の折り返しは従来の正規化に任せ、確定したセル境界だけを合成単位として残す。
 async function recognizeOcrGrid(grid, gray, worker, budget) {
     if (!grid.headerGrid) return recognizeGridBatch(grid.boxes, gray, worker, budget, grid.background);
-    if (grid.source) gray = toGrayscale(grid.source);
+    // 検出用の縮小画像を再拡大すると細い線が消える。文字は元画像から直接切り出す。
+    const probe = grid.source;
     // 全セルの幅を表題に合わせると余白だけで画素予算を超える。
     const cells = [];
     let confidence = 100;
     const groups = [grid.boxes.slice(0, grid.titleCount), grid.boxes.slice(grid.titleCount)];
     for (const boxes of groups) {
         if (!boxes.length) continue;
-        const result = await recognizeGridBatch(boxes, gray, worker, budget, grid.background, true);
+        const result = await recognizeGridBatch(boxes, gray, worker, budget, grid.background, true, probe);
         if (!result) return null;
         cells.push(...result.cells);
         confidence = Math.min(confidence, result.confidence);
@@ -1301,7 +1302,97 @@ async function recognizeOcrGrid(grid, gray, worker, budget) {
     return { cells, text: cells.join("\n\n"), confidence };
 }
 
-async function recognizeGridBatch(boxes, gray, worker, budget, background, headerGrid = false) {
+// 倍率や輪郭を変えると同じ行の別の文字が壊れる。行全体を置換するのは
+// 同じ位置で一文字だけ異なり、既存の確信度差を満たす候補に限る。
+function chooseGridLine(base, alternatives) {
+    const compact = line => line.text.replace(/\s/g, "");
+    const a = compact(base);
+    let best = base;
+    for (const candidate of alternatives) {
+        if (!(candidate.confidence >= base.confidence + OCR_CONSENSUS_CONFIDENCE_MARGIN)
+            || candidate.confidence <= best.confidence) continue;
+        let b = compact(candidate);
+        if (a.length < 3 || b.length < 3) continue;
+        // 折返しで消えた閉じ括弧は開き括弧が余った場合だけ受け入れる。
+        const closing = b.endsWith(")") && !a.endsWith(")") && a.lastIndexOf("(") > a.lastIndexOf(")");
+        if (closing) b = b.slice(0, -1);
+        let i = 0;
+        while (i < a.length && a[i] === b[i]) i++;
+        if (a === b) {
+            if (closing) best = candidate;
+            continue;
+        }
+        if (a.length === b.length && a.slice(i + 1) === b.slice(i + 1)) best = candidate;
+        // 同一字画が大書きと小書き、または清音と濁音の2字になる場合がある。
+        // 無関係な仮名や英数字の欠落、行末の切れは採用しない。
+        const sameKana = (x, y) => x && y && /[ぁ-ヿ]/u.test(x)
+            && x !== y && x.localeCompare(y, "ja", { sensitivity: "base" }) === 0;
+        if (a.length === b.length + 1 && sameKana(a[i], b[i]) && a.slice(i + 1) === b.slice(i)) best = candidate;
+        // 候補側が二重なら、別倍率でその片方だけが出た行と全文一致した場合だけ使う。
+        if (b.length === a.length + 1 && sameKana(b[i], a[i]) && b.slice(i + 1) === a.slice(i)) {
+            const single = b.slice(0, i + 1) + b.slice(i + 2);
+            const peer = alternatives.find(l => compact(l) === single);
+            if (peer) best = { ...peer, text: peer.text.trim() + (closing ? ")" : "") };
+        }
+    }
+    return best;
+}
+
+async function refineGridLines(gray, original, strips, lines, worker, budget) {
+    if (budget && (!budget.remaining || Date.now() >= budget.deadline)) return;
+    // 行を再拡大した画像と、細い線を残す二値画像を1回だけ追加認識する。
+    // 倍率比較で小書き仮名は2.25倍、折返しの濁点は1.5倍の二値画像で改善。
+    const variants = [];
+    let width = 0, height = 16;
+    for (const mode of ["enlarge", "binary", "continuation"]) {
+        for (const [index, s] of strips.entries()) {
+            if (lines[index].confidence >= OCR_FUSION_MIN_CONFIDENCE
+                || lines[index].text.trim().length < 3) continue;
+            const wrap = index && strips[index - 1].cell === s.cell;
+            if (mode === "continuation" && !wrap) continue;
+            const binary = mode !== "enlarge";
+            const scale = mode === "continuation" ? 2 : binary ? 1.5 : 2.25;
+            const copy = binary && !wrap;
+            const dw = copy ? s.dw : Math.round(s.w * scale);
+            const dh = copy ? s.dh : Math.round(s.h * scale);
+            const next = Math.max(width, dw + 32);
+            if (next > 8192 || height + dh + 16 > 8192 || next * (height + dh + 16) > 2_000_000) continue;
+            variants.push({ index, binary, copy, top: height, dw, dh });
+            width = next;
+            height += dh + 16;
+        }
+    }
+    if (!variants.length) return;
+    const { canvas, ctx } = createSmoothOcrCanvas(width, height);
+    ctx.fillStyle = "white";
+    ctx.fillRect(0, 0, width, height);
+    for (const { index, copy, top, dw, dh } of variants) {
+        const s = strips[index];
+        if (copy) ctx.drawImage(original, 16, s.top, dw, dh, 16, top, dw, dh);
+        else ctx.drawImage(gray, s.x, s.y, s.w, s.h, 16, top, dw, dh);
+    }
+    const start = variants.find(v => v.binary)?.top;
+    if (start !== undefined) {
+        const image = ctx.getImageData(0, start, width, height - start);
+        const d = image.data;
+        // 110〜210を10刻みで比較し、濁点と細い字画が両方残った値。候補のみに適用。
+        for (let i = 0; i < d.length; i += 4) d[i] = d[i + 1] = d[i + 2] = d[i] < 170 ? 0 : 255;
+        ctx.putImageData(image, 0, start);
+    }
+    if (budget) budget.remaining--;
+    const { data } = await worker.recognize(canvas, {}, { text: true, blocks: true });
+    const groups = new Map();
+    forEachOcrLine(data.blocks, line => {
+        if (!line.bbox || !line.text?.trim()) return;
+        const v = variants.find(v => line.bbox.y0 >= v.top && line.bbox.y1 <= v.top + v.dh);
+        if (!v) return;
+        if (!groups.has(v.index)) groups.set(v.index, []);
+        groups.get(v.index).push(line);
+    });
+    for (const [i, candidates] of groups) lines[i] = chooseGridLine(lines[i], candidates);
+}
+
+async function recognizeGridBatch(boxes, gray, worker, budget, background, headerGrid = false, probe) {
     // セルごとの認識では、ブラウザーで小さな見出しにも各1秒以上を要した。
     // 行間を確保した一枚の画像で認識し、座標で各行を元のセルに戻す。
     const strips = [];
@@ -1311,7 +1402,7 @@ async function recognizeGridBatch(boxes, gray, worker, budget, background, heade
         // 部分選択の幅は字の大きさを表さない。行高中央値16pxの実測で、
         // 2倍だと行名が崩れた。小さい文字の拡大は残し、中央値28pxで頭打ちにする。
         const heights = boxes.flatMap(box => box.bands.map(b => b.y1 - b.y0)).sort((a, b) => a - b);
-        scale = Math.max(1.5, Math.min(2, 2000 / gray.width, 28 / heights[Math.floor(heights.length / 2)]));
+        scale = Math.max(1.5, Math.min(2, 2000 / (probe?.width ?? gray.width), 28 / heights[Math.floor(heights.length / 2)]));
     }
     const gap = 16;
     let width = 0, height = gap;
@@ -1320,7 +1411,9 @@ async function recognizeGridBatch(boxes, gray, worker, budget, background, heade
             const w = band.x1 - band.x0, h = band.y1 - band.y0;
             if (h < 6 || strips.length >= (headerGrid ? 96 : 64)) return null;
             const dw = Math.round(w * scale), dh = Math.round(h * scale);
-            strips.push({ cell, x: band.x0, y: band.y0, w, h, dw, dh, top: height });
+            const rx = probe ? gray.width / probe.width : 1;
+            const ry = probe ? gray.height / probe.height : 1;
+            strips.push({ cell, x: band.x0 * rx, y: band.y0 * ry, w: w * rx, h: h * ry, dw, dh, top: height });
             width = Math.max(width, dw + gap * 2);
             height += dh + gap;
         }
@@ -1349,7 +1442,11 @@ async function recognizeGridBatch(boxes, gray, worker, budget, background, heade
         if (!line.bbox || !line.text?.trim() || (!headerGrid && !(line.confidence >= 60))) return null;
         const center = (line.bbox.y0 + line.bbox.y1) / 2;
         if (!(center >= strip.top && center < strip.top + strip.dh)) return null;
-        cells[strip.cell].push(line.text.trim());
+    }
+    // 表題や1行だけの画像で追加認識のために本文の予算を消費しない。
+    if (headerGrid && boxes.length >= 3) await refineGridLines(gray, canvas, strips, lines, worker, budget);
+    for (const [i, strip] of strips.entries()) {
+        cells[strip.cell].push(lines[i].text.trim());
     }
     const texts = cells.map(lines => lines.join("\n"));
     return { text: texts.join("\n\n"), cells: texts, confidence: data.confidence };

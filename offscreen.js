@@ -226,9 +226,10 @@ async function readMixedRegion(canvas, selection, scale, mixed, getOcrWorker) {
             }
         }
         if (mixed.gridOnly) return null;
-        if (!grid && evidence?.openTable) {
+        if (evidence?.openTable) {
             // 表外の本文はDOMのまま残す。範囲全体を再認識すると本文まで崩れる。
-            const data = await recognizeWithOrientation(crop, getOcrWorker);
+            // 同じ画像のセル照合は既に失敗したため繰り返さない。
+            const data = await recognizeWithOrientation(crop, getOcrWorker, { skipGrid: true });
             labels[i] = cleanForSpeech(normalizeOcrText(data.text));
             continue;
         }

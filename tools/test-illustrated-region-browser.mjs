@@ -77,6 +77,12 @@ const cases = [
         text: gridCells.join("\n"), queries: gridCells },
     { name: "grid between paragraphs", grid: true, mixed: true, rect: [0, 0, 800, 710],
         text: gridWithBody.join("\n"), queries: gridWithBody },
+    { name: "open left grid", grid: "left", rect: [0, 0, 520, 180],
+        text: gridCells.join("\n"), queries: gridCells },
+    { name: "open right grid", grid: "right", rect: [0, 0, 520, 180],
+        text: gridCells.join("\n"), queries: gridCells },
+    { name: "open grid between paragraphs", grid: "left", mixed: true, rect: [0, 0, 800, 710],
+        text: gridWithBody.join("\n"), queries: gridWithBody },
     { name: "panel with margins", rect: [11, 65, 890, 370], text: headings },
     { name: "tight panel at 118%", rect: [29, 74, 875, 359], scale: 1.18, text: headings },
     { name: "one icon and caption", rect: [92, 168, 204, 308], text: "入口" },
@@ -127,7 +133,12 @@ const server = createServer(async (req, res) => {
             return res.end(Buffer.from(await response.arrayBuffer()));
         }
         if (url.pathname === "/vertical.svg") return res.writeHead(200, { "Content-Type": "image/svg+xml" }).end(vertical);
-        if (url.pathname === "/grid.svg") return res.writeHead(200, { "Content-Type": "image/svg+xml" }).end(grid);
+        if (url.pathname === "/grid.svg") {
+            const open = url.searchParams.get("open");
+            const svg = open === "left" ? grid.replace("H10Z", "H10")
+                : open === "right" ? grid.replace("M10 10H510V170H10Z", "M510 10H10V170H510") : grid;
+            return res.writeHead(200, { "Content-Type": "image/svg+xml" }).end(svg);
+        }
         if (url.pathname === "/inset.svg") return res.writeHead(200, { "Content-Type": "image/svg+xml" }).end(inset);
         if (url.pathname === "/outer" || url.pathname === "/inner") {
             const src = url.pathname === "/outer" ? "/inner" : "/lesson";
@@ -144,7 +155,7 @@ const server = createServer(async (req, res) => {
                 .end('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180">'
                     + '<path d="M10 140L180 30H230L310 140Z" fill="#568"/></svg>');
         }
-        const diagram = url.searchParams.has("grid") ? "/grid.svg"
+        const diagram = url.searchParams.has("grid") ? "/grid.svg?open=" + encodeURIComponent(url.searchParams.get("grid"))
             : url.searchParams.has("vertical") ? "/vertical.svg"
             : url.searchParams.has("dialogue") ? "/dialogue.svg" : null;
         if (url.pathname === "/mixed" && diagram) {
@@ -225,7 +236,7 @@ try {
         const scale = sample.scale ?? 1;
         const url = new URL(sample.nested ? "/outer" : sample.mixed ? "/mixed" : "/fixture", "http://127.0.0.1:" + port);
         url.searchParams.set("scale", scale);
-        if (sample.grid) url.searchParams.set("grid", "1");
+        if (sample.grid) url.searchParams.set("grid", sample.grid);
         if (sample.vertical) url.searchParams.set("vertical", "1");
         if (sample.dialogue) url.searchParams.set("dialogue", "1");
         await page.goto(url.href);
