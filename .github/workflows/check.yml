@@ -36,10 +36,10 @@ jobs:
           done
 
       - name: DOM計測用のブラウザー操作ライブラリを準備
-        run: npm install --prefix tools/ocr-e2e --no-save --package-lock=false --ignore-scripts --no-audit --no-fund playwright-core@1.62.1
+        run: npm install --prefix "$RUNNER_TEMP/dom-perf" --no-save --package-lock=false --ignore-scripts --no-audit --no-fund playwright-core@1.62.1
 
       - name: 読み上げ精度と負荷制御の回帰検査
-        run: node tools/test-reading-performance.mjs
+        run: NODE_PATH="$RUNNER_TEMP/dom-perf/node_modules" node tools/test-reading-performance.mjs
 
       - name: OCR画像証拠の多数一致融合検査
         run: node tests/ocr-consensus-fusion.test.js
