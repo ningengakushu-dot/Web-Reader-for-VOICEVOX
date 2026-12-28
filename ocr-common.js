@@ -1286,6 +1286,7 @@ function cleanForSpeech(text) {
 // 行内の折り返しは従来の正規化に任せ、確定したセル境界だけを合成単位として残す。
 async function recognizeOcrGrid(grid, gray, worker, budget) {
     if (!grid.headerGrid) return recognizeGridBatch(grid.boxes, gray, worker, budget, grid.background);
+    if (grid.source) gray = toGrayscale(grid.source);
     // 全セルの幅を表題に合わせると余白だけで画素予算を超える。
     const cells = [];
     let confidence = 100;
@@ -1305,7 +1306,13 @@ async function recognizeGridBatch(boxes, gray, worker, budget, background, heade
     // 行間を確保した一枚の画像で認識し、座標で各行を元のセルに戻す。
     const strips = [];
     // 実測の幅1334pxでは1.5倍。1067pxの縮小表示でも同程度の字高にそろえる。
-    const scale = headerGrid ? Math.max(1.5, Math.min(2, 2000 / gray.width)) : 1.5;
+    let scale = 1.5;
+    if (headerGrid) {
+        // 部分選択の幅は字の大きさを表さない。行高中央値16pxの実測で、
+        // 2倍だと行名が崩れた。小さい文字の拡大は残し、中央値28pxで頭打ちにする。
+        const heights = boxes.flatMap(box => box.bands.map(b => b.y1 - b.y0)).sort((a, b) => a - b);
+        scale = Math.max(1.5, Math.min(2, 2000 / gray.width, 28 / heights[Math.floor(heights.length / 2)]));
+    }
     const gap = 16;
     let width = 0, height = gap;
     for (const [cell, box] of boxes.entries()) {

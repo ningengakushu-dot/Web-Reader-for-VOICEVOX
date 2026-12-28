@@ -295,6 +295,8 @@ async function recognizeRegion({ dataUrl, rect, viewportWidth, tabId, requestId,
                 text = await withOcrTimeout(readMixedRegion(canvas, rect, scale, mixed, runtime.workers.get),
                     OCR_RECOGNIZE_TIMEOUT_MS, "図版の文字認識がタイムアウトしました。");
             } catch (error) {
+                // 表を含むことが前提の要求では、前後の本文だけを成功として返さない。
+                if (mixed.gridOnly) throw error;
                 if (error.isOcrTimeout) runtime.workers.terminate();
                 text = mixed.fallback;
             }

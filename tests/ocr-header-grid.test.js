@@ -67,6 +67,63 @@ function specimen({ crossed, missing, side, extended, tall } = {}) {
     assert.equal(partial({ crossed: true }), null);
     assert.equal(partial({ missing: true }), null);
     assert.equal(partial({}, 227), null);
+    // 見出しの上下が切れ、外側の縦線が選択から外れる場合もある。
+    function tight({ left = 14, right = 307, bottom = 129, crossed = false, blank = false } = {}) {
+        const source = specimen({ extended: true });
+        const src = source.getContext().getImageData().data;
+        const width = right - left, height = bottom - 42;
+        const data = new Uint8ClampedArray(width * height * 4);
+        for (let y = 0; y < height; y++) {
+            const offset = ((y + 42) * source.width + left) * 4;
+            data.set(src.subarray(offset, offset + width * 4), y * width * 4);
+            if (crossed && y > 45 && y < 55) data[(y * width + 110 - left) * 4 + 1] = 0;
+            if (blank && y > 45) data.fill(255, (y * width + 180) * 4, (y + 1) * width * 4);
+        }
+        return findOcrGrid({ width, height, getContext: () => ({ getImageData: () => ({ data }) }) });
+    }
+    for (const bounds of [{}, { left: 5 }, { right: 318 }, { left: 5, right: 318 }]) {
+        const grid = tight(bounds);
+        assert.equal(grid?.boxes.length, 6);
+        assert.equal(grid.boxes[4].bands.length, 2);
+    }
+    assert.equal(tight({ bottom: 172 })?.boxes.length, 9);
+    assert.equal(tight({ blank: true }), null);
+    assert.equal(tight({ crossed: true }), null);
+    // 見出しのない選択は、揃った空白と折り返しが全行の位置から確認できる場合だけ。
+    function bodyOnly(crossed) {
+        const source = specimen({ tall: true, crossed });
+        const data = source.getContext().getImageData().data.subarray(83 * 420 * 4);
+        return findOcrGrid({ width: 420, height: 344 - 83, getContext: () => ({ getImageData: () => ({ data }) }) });
+    }
+    assert.equal(bodyOnly(false)?.boxes.length, 24);
+    assert.equal(bodyOnly(true), null);
+    // 大画像用の検査でも、縮小後の座標と認識に使う画像を同じ実体に保つ。
+    const large = specimen();
+    const document = context.document;
+    let source;
+    context.document = { createElement() {
+        const ctx = { drawImage() {}, getImageData() {
+            const data = new Uint8ClampedArray(source.width * source.height * 4).fill(255);
+            const original = large.getContext().getImageData().data;
+            for (let y = 0; y < source.height; y++) {
+                const sy = Math.floor(y * large.height / source.height);
+                for (let x = 0; x < source.width; x++) {
+                    const sx = Math.floor(x * large.width / source.width);
+                    const gray = original[(sy * large.width + sx) * 4];
+                    const i = (y * source.width + x) * 4;
+                    data.fill(gray, i, i + 3);
+                }
+            }
+            return { data };
+        } };
+        source = { getContext: () => ctx };
+        return source;
+    } };
+    const enlarged = findOcrGrid({ width: 2000, height: 600 });
+    assert.ok(source.width * source.height <= 900000);
+    assert.equal(enlarged?.source, source);
+    assert.equal(enlarged?.boxes.length, 22);
+    context.document = document;
     const grid = findOcrGrid(specimen());
     assert.equal(grid.titleCount, 2);
     assert.equal(grid.boxes.length, 22);

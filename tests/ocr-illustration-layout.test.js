@@ -236,6 +236,26 @@ async function checkCallouts() {
     context.sample = glyph.canvas;
     assert.equal(await context.readMixedRegion(canvas, rect, 1, mixed, context.createOcrWorkerPool().get), mixed.fallback);
     assert.equal(mixedWorker.calls.length, 1, "No speculative OCR for an unlabelled drawing");
+    // 表の検査自体が失敗した場合、画像の抜けた前後の本文だけで成功にしない。
+    for (const isOcrTimeout of [false, true]) {
+        let result, terminated = 0;
+        const scope = vm.createContext({
+            console: { error() {} }, OCR_RECOGNIZE_TIMEOUT_MS: 100, OCR_WORKER_IDLE_RELEASE_MS: 100,
+            fetch: async () => ({ blob: async () => ({}) }),
+            createImageBitmap: async () => ({ width: 100, height: 120, close() {} }),
+            cropToOcrCanvas: () => canvas, withOcrTimeout: p => p,
+            notifyBackground: (_, payload) => { result = payload; },
+            setTimeout: () => 1, clearTimeout() {}
+        });
+        vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "offscreen-ocr.js"), "utf8"), scope);
+        scope.getOcrRuntime = async () => ({
+            progress: { reset() {} }, workers: { terminate() { terminated++; } }
+        });
+        scope.readMixedRegion = async () => { throw Object.assign(new Error("probe failed"), { isOcrTimeout }); };
+        await scope.recognizeRegion({ rect, viewportWidth: 100, mixed: { ...mixed, gridOnly: true } });
+        assert.match(result.error ?? "", /probe failed/);
+        assert.equal(terminated, Number(isOcrTimeout));
+    }
     const budget = { remaining: 1, deadline: Infinity };
     await recognizeOcrIllustration(layout, canvas, primary, mixedWorker, budget);
     assert.equal(await recognizeOcrIllustration(layout, canvas, primary, mixedWorker, budget), null);
