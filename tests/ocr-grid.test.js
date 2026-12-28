@@ -11,7 +11,7 @@ const context = vm.createContext({
 vm.runInContext(source, context);
 const { findOcrGrid, recognizeOcrGrid, gridSpeechText } = context;
 
-function specimen(cols, { broken, side, single, tight } = {}) {
+function specimen(cols, { open, broken, side, single, tight } = {}) {
     const width = cols * 92 + 21, height = tight ? 101 : 161;
     const top = tight ? 0 : 30;
     const pixels = new Uint8ClampedArray(width * height * 4).fill(255);
@@ -30,7 +30,7 @@ function specimen(cols, { broken, side, single, tight } = {}) {
     for (const y of [0, 32, 100]) rect(10, top + y, cols * 92 + 1, 1);
     for (let i = 0; i <= cols; i++) {
         const x = 10 + i * 92;
-        rect(x, top, 1, broken && i === 1 ? 50 : 101);
+        if (!open || i) rect(x, top, 1, broken && i === 1 ? 50 : 101);
         if (i === cols) break;
         rect(x + 6, top + 8, 26, 14);
         rect(x + 6, top + 40, 74, 14);
@@ -41,7 +41,12 @@ function specimen(cols, { broken, side, single, tight } = {}) {
 }
 
 (async () => {
-    assert.equal(findOcrGrid(specimen(2, { broken: true })), null);
+    const evidence = {};
+    assert.equal(findOcrGrid(specimen(2, { open: true }), evidence), null);
+    assert.equal(evidence.openTable, true);
+    const invalid = {};
+    assert.equal(findOcrGrid(specimen(2, { broken: true }), invalid), null);
+    assert.equal(invalid.openTable, undefined);
     assert.equal(findOcrGrid(specimen(2, { side: true })), null);
     assert.equal(findOcrGrid(specimen(2, { single: true })), null);
     assert.equal(findOcrGrid(specimen(4, { tight: true })).boxes.length, 8);

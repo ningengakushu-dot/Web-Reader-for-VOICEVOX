@@ -96,7 +96,8 @@ async function readMixedRegion(canvas, selection, scale, mixed, getOcrWorker) {
         const height = Math.min(canvas.height - y, Math.round(rect.height * scale));
         if (width < 36 || height < 32 || width * height > OCR_ILLUSTRATION_MAX_AREA) continue;
         const crop = cropToOcrCanvas(canvas, x, y, width, height);
-        const grid = findOcrGrid(crop);
+        const evidence = mixed.images.length === 1 && !mixed.gridOnly ? {} : null;
+        const grid = findOcrGrid(crop, evidence);
         if (grid) {
             worker ??= await getOcrWorker("jpn");
             budget ??= createIllustrationBudget();
@@ -107,6 +108,12 @@ async function readMixedRegion(canvas, selection, scale, mixed, getOcrWorker) {
             }
         }
         if (mixed.gridOnly) return null;
+        if (!grid && evidence?.openTable) {
+            // 表外の本文はDOMのまま残す。範囲全体を再認識すると本文まで崩れる。
+            const data = await recognizeWithOrientation(crop, getOcrWorker);
+            labels[i] = cleanForSpeech(normalizeOcrText(data.text));
+            continue;
+        }
         const layout = findOcrIllustrationLayout(crop);
         if (!layout?.panels?.length && !layout?.callouts) continue;
         worker ??= await getOcrWorker("jpn");

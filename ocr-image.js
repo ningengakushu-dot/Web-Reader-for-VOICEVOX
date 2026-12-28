@@ -1345,24 +1345,24 @@ function findScaledHeaderGrid(canvas) {
     return grid?.headerGrid ? { ...grid, source } : null;
 }
 
-function findOcrGrid(canvas) {
+function findOcrGrid(canvas, evidence) {
     const { width, height } = canvas;
     if (width < 100 || height < 60) return null;
     if (width * height > OCR_ILLUSTRATION_MAX_AREA) return findScaledHeaderGrid(canvas);
-    return findGridWithinBudget(canvas);
+    return findGridWithinBudget(canvas, evidence);
 }
 
 // 全幅の認識では、複数行のセルと隣のセルが確信度90以上でも混線する。
 // 原画像から閉じた格子を確認し、上下の本文も独立した領域に残す。
-function findGridWithinBudget(canvas) {
+function findGridWithinBudget(canvas, evidence) {
     const { width, height } = canvas;
     const pixels = readOcrCanvasPixels(canvas);
     const { mask, background } = buildOcrInkMask(pixels, width, height);
-    return findClosedGrid(mask, width, height, background)
+    return findClosedGrid(mask, width, height, background, evidence)
         || (background ? findHeaderGrid(pixels, mask, width, height) : null);
 }
 
-function findClosedGrid(mask, width, height, background) {
+function findClosedGrid(mask, width, height, background, evidence) {
     const rules = (horizontal, minLength) => {
         const lines = [];
         forEachOcrInkRun(mask, width, height, horizontal, (start, end, line) => {
@@ -1381,6 +1381,20 @@ function findClosedGrid(mask, width, height, background) {
     const top = rows[0].lo, bottom = rows.at(-1).hi;
     if (bottom - top < height * 0.45) return null;
     const cols = rules(false, (bottom - top) * 0.9);
+    // 外側の縦線が片側だけ欠けた表はセルを確定できない。全横線の端と
+    // 縦線が揃い、各区画に文字があるときだけ本文間の画像を全面認識する。
+    if (evidence && cols.length >= 2 && cols.length * (rows.length - 1) <= 64
+        && cols.every(c => Math.abs(c.start - top) <= 3 && Math.abs(c.end - bottom) <= 3)
+        && rows.every(r => Math.abs(r.start - rows[0].start) <= 3 && Math.abs(r.end - rows[0].end) <= 3)) {
+        const edges = cols.map(c => c.lo);
+        const first = rows[0].start, last = rows[0].end;
+        if (Math.abs(cols[0].lo - first) <= 3 && last - cols.at(-1).hi >= 20) edges.push(last);
+        else if (Math.abs(cols.at(-1).hi - last) <= 3 && cols[0].lo - first >= 20) edges.unshift(first);
+        if (edges.length > cols.length && rows.slice(1).every((row, i) =>
+            edges.slice(1).every((x, j) => x - edges[j] >= 20 &&
+                gridTextBands(mask, width, edges[j] + 3, rows[i].hi, x - 2, row.lo)
+                    .some(b => b.y1 - b.y0 >= 6)))) evidence.openTable = true;
+    }
     if (cols.length < 3 || (cols.length - 1) * (rows.length - 1) > 24) return null;
     const left = cols[0].lo, right = cols.at(-1).hi;
     const spans = (lines, start, end) => lines.every(line =>

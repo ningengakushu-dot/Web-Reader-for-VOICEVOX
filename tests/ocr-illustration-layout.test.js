@@ -236,6 +236,17 @@ async function checkCallouts() {
     context.sample = glyph.canvas;
     assert.equal(await context.readMixedRegion(canvas, rect, 1, mixed, context.createOcrWorkerPool().get), mixed.fallback);
     assert.equal(mixedWorker.calls.length, 1, "No speculative OCR for an unlabelled drawing");
+    const findGrid = context.findOcrGrid;
+    const recognize = context.recognizeWithOrientation;
+    context.findOcrGrid = (_, evidence) => { evidence.openTable = true; return null; };
+    context.recognizeWithOrientation = async image => {
+        assert.equal(image, context.sample);
+        return { text: "会場と時刻" };
+    };
+    assert.equal(await context.readMixedRegion(canvas, rect, 1, mixed, context.createOcrWorkerPool().get),
+        "担当者です。\n会場と時刻\n次の説明です。");
+    context.findOcrGrid = findGrid;
+    context.recognizeWithOrientation = recognize;
     // 表の検査自体が失敗した場合、画像の抜けた前後の本文だけで成功にしない。
     for (const isOcrTimeout of [false, true]) {
         let result, terminated = 0;
