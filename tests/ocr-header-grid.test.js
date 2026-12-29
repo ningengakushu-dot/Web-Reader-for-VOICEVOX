@@ -141,6 +141,17 @@ function specimen({ crossed, missing, side, extended, tall } = {}) {
     for (const bad of [{ tall: true }, { aligned: false }, { offCenter: true }, { extra: true }, { split: false }, { crossed: true }]) {
         assert.equal(singleRow(bad), null, JSON.stringify(bad));
     }
+    // 見出しと本文のコンテナは別々の余白を持つ。
+    const settings = (titleX) => {
+        const mask = new Uint8Array(540 * 162);
+        for (const [x, y, w, h] of [[titleX, 15, 87, 20], [24, 81, 152, 20],
+            [24, 113, 85, 19], [473, 97, 43, 20]]) {
+            for (let j = y; j < y + h; j++) mask.fill(1, j * 540 + x, j * 540 + x + w);
+        }
+        return context.findSingleGridRow(mask, 540, 162);
+    };
+    assert.deepEqual(Array.from(settings(20)?.boxes ?? [], b => b.bands.length), [1, 2, 1]);
+    assert.equal(settings(230), null);
     // 枠の外の注記を捨てない。片方向の矢印だけを読み順の根拠にする。
     const width = 240, mask = new Uint8Array(width * 64);
     const rect = (x, y, w, h) => {

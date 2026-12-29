@@ -1453,7 +1453,10 @@ function findSingleGridRow(mask, width, height) {
     if (spans.length === 2) {
         const first = spans[0];
         if (wrapped) {
-            if (Math.abs(first.x0 - row.x0) > 3 || first.x1 > columns[0].x1
+            // 見出しの余白は本文と独立している。中心が先頭列に収まり、
+            // 列をまたがない単独の見出しだけを先に読む。
+            if ((first.x0 + first.x1) / 2 < row.x0 || first.x1 > columns[0].x1
+                || getOcrIllustrationColumns(mask, width, first, 24).length !== 1
                 || row.y0 - first.y1 < first.y1 - first.y0) return null;
             boxes.unshift({ bands: [first] });
         } else if (!matchesSolidBars(mask, width, first, columns)) return null;
