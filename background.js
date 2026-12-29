@@ -530,9 +530,9 @@ const badgeClearTimers = new Map();
 // manifest.json の action.default_title と同一。エラー通知後に戻すため保持する。
 const ACTION_DEFAULT_TITLE = "画面をキャプチャしてOCR読み上げ（画像・PDF向け）";
 const READING_BADGES = {
-    preparing: { text: "•", color: "#111111", title: "読み上げ準備中" },
-    playing: { text: "▶", color: "#111111", title: "読み上げ中" },
-    paused: { text: "Ⅱ", color: "#111111", title: "一時停止中" },
+    preparing: { text: "•", color: "#666666", title: "読み上げ準備中" },
+    playing: { text: "▶", color: "#666666", title: "読み上げ中" },
+    paused: { text: "Ⅱ", color: "#666666", title: "一時停止中" },
     failed: { text: "ERR", color: "#bc1745", title: "読み上げの停止に失敗しました" }
 };
 
