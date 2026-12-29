@@ -1368,7 +1368,21 @@ function chooseGridLine(base, alternatives, context = []) {
         if (a.length === b.length && a.slice(i + 2) === b.slice(i + 2)
             && /^\p{Script=Han}{2}$/u.test(b.slice(i, i + 2)) && candidate.confidence >= OCR_CONFIDENCE_ACCEPT) {
             const phrase = b.slice(i, i + 3);
-            if (phrase.length === 3 && alternatives.some(l => l !== candidate && compact(l).includes(phrase))
+            // 表内の頻出語だけでは異なる語を区別できない。文字位置と字ごとの
+            // 確信度を照合でき、少なくとも一字で改善した場合に限る。
+            const evidence = line => {
+                const symbols = line.words?.flatMap(w => w.symbols ?? []).filter(s => s.text?.trim()) ?? [];
+                if (symbols.map(s => s.text).join("") !== compact(line)) return [];
+                return symbols.slice(i, i + 2).map(s => s.confidence);
+            };
+            const before = evidence(base);
+            const supported = line => {
+                const scores = evidence(line);
+                return scores.length === 2 && scores.every(score => score >= OCR_FUSION_MIN_CONFIDENCE)
+                    && scores.some((score, j) => score >= before[j] + OCR_CONSENSUS_CONFIDENCE_MARGIN);
+            };
+            if (phrase.length === 3 && supported(candidate)
+                && alternatives.some(l => l !== candidate && compact(l).slice(i, i + 3) === phrase && supported(l))
                 && context.filter(l => l.confidence >= OCR_FUSION_MIN_CONFIDENCE && compact(l).includes(phrase)).length >= 2
                 && !context.some(l => l !== base && compact(l).includes(a.slice(i, i + 3)))) best = candidate;
         }

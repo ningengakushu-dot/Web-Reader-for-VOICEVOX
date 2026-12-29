@@ -178,7 +178,13 @@ function specimen({ crossed, missing, side, extended, tall } = {}) {
     const low = line("招待が届きます", 83), other = line("案内が届きます", 70);
     const variants = [other, line("案内が居きます", 67)];
     assert.equal(context.chooseGridLine(low, variants), low);
-    assert.equal(context.chooseGridLine(low, variants, [line("案内が必要", 94), line("案内があります", 91)]), other);
+    const repeated = [line("案内が必要", 94), line("案内があります", 91)];
+    assert.equal(context.chooseGridLine(low, variants, repeated), low);
+    const withScores = (l, confidence) => ({ ...l, words: [{ symbols: [...l.text].map(text => ({ text, confidence })) }] });
+    const corroborated = variants.map(l => withScores(l, 96));
+    const strongBase = withScores(low, 98);
+    assert.equal(context.chooseGridLine(strongBase, corroborated, repeated), strongBase);
+    assert.equal(context.chooseGridLine(withScores(low, 82), corroborated, repeated), corroborated[0]);
     assert.equal(context.chooseGridLine(line("コーヒー豆", 93), [line("コヒ豆", 94)]).text, "コーヒー豆");
     const gray = { width: 420 };
     const result = await recognizeOcrGrid(grid, gray, worker());
