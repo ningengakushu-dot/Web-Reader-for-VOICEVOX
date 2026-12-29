@@ -107,7 +107,7 @@ function createHarness(initialSession = {}, { rejectEnqueue = false, beforeOffsc
             await new Promise(resolve => setImmediate(resolve));
         };
         await h.send({ type: 'BEGIN_REGION' }, tab);
-        assert.equal(h.badges.get(8), '準備');
+        assert.equal(h.badges.get(8), '•');
         await h.send({ type: 'CANCEL_REGION' }, tab);
         assert.equal(h.badges.get(8), '');
         await h.send({ type: 'GENERATE_VOICE', text: 'テスト。' }, tab);
@@ -152,7 +152,7 @@ function createHarness(initialSession = {}, { rejectEnqueue = false, beforeOffsc
         assert.equal(response.success, true);
         assert.equal(h.sessionData.vv_playback_tab_id.tabId, 8);
         assert.equal(h.badges.get(7), '');
-        assert.equal(h.badges.get(8), '準備');
+        assert.equal(h.badges.get(8), '•');
         assert.ok(h.tabMessages.some(({ tabId, message }) =>
             tabId === 7 && message.type === 'PLAYBACK_STOPPED'),
         '旧再生タブへ停止通知を送る');
