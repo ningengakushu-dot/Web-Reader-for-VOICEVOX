@@ -7,6 +7,9 @@ const root = path.join(__dirname, '..');
 
 function createHarness(initialSession = {}, { rejectEnqueue = false, beforeOffscreenReply, consent } = {}) {
     let readerEnabled;
+    let paused = false;
+    const badges = new Map();
+    const titles = new Map();
     let onMessage;
     const sessionData = { ...initialSession };
     const tabMessages = [];
@@ -39,6 +42,7 @@ function createHarness(initialSession = {}, { rejectEnqueue = false, beforeOffsc
             async sendMessage(message) {
                 if (message.target === 'offscreen') offscreenMessages.push(message);
                 if (beforeOffscreenReply) await beforeOffscreenReply(message);
+                if (message.type === 'TOGGLE_PAUSE_AUDIO') return { success: true, paused: (paused = !paused) };
                 if (rejectEnqueue && message.type === 'ENQUEUE_TEXTS') {
                     return Promise.resolve({ success: false, error: 'injected enqueue failure' });
                 }
@@ -54,7 +58,8 @@ function createHarness(initialSession = {}, { rejectEnqueue = false, beforeOffsc
             removeAll(cb) { cb?.(); }, create(_value, cb) { cb?.(); }, onClicked: { addListener() {} }
         },
         action: {
-            onClicked: { addListener() {} }, setBadgeBackgroundColor() {}, setBadgeText() {}, setTitle() {}
+            onClicked: { addListener() {} }, setBadgeBackgroundColor() {}, setBadgeText({ tabId, text }) { badges.set(tabId, text); },
+            setTitle({ tabId, title }) { titles.set(tabId, title); }
         },
         commands: { onCommand: { addListener() {} } },
         tabs: {
@@ -89,10 +94,44 @@ function createHarness(initialSession = {}, { rejectEnqueue = false, beforeOffsc
         const keepOpen = onMessage(message, sender, resolve);
         if (keepOpen !== true) resolve(undefined);
     });
-    return { send, sessionData, tabMessages, offscreenMessages };
+    return { badges, titles, send, sessionData, tabMessages, offscreenMessages };
 }
 
 (async () => {
+    {
+        const tab = { id: 'ext-id', tab: { id: 8 }, frameId: 0, documentId: 'doc' };
+        const source = { id: 'ext-id', url: 'chrome-extension://ext-id/offscreen.html' };
+        let h = createHarness();
+        const event = async (type, requestId) => {
+            await h.send({ type, target: 'background', requestId }, source);
+            await new Promise(resolve => setImmediate(resolve));
+        };
+        await h.send({ type: 'BEGIN_REGION' }, tab);
+        assert.equal(h.badges.get(8), '準備');
+        await h.send({ type: 'CANCEL_REGION' }, tab);
+        assert.equal(h.badges.get(8), '');
+        await h.send({ type: 'GENERATE_VOICE', text: 'テスト。' }, tab);
+        assert.match(h.titles.get(8), /読み上げ準備中/);
+        const id = h.sessionData.vv_playback_tab_id.requestId;
+        await event('PLAYBACK_STARTED', id);
+        assert.equal(h.badges.get(8), '▶');
+        assert.match(h.titles.get(8), /読み上げ中/);
+        h = createHarness(h.sessionData);
+        await h.send({ type: 'TOGGLE_PAUSE' }, tab);
+        assert.equal(h.badges.get(8), 'Ⅱ');
+        assert.match(h.titles.get(8), /一時停止中/);
+        await event('PLAYBACK_ENDED', 'stale');
+        assert.equal(h.badges.get(8), 'Ⅱ');
+        await h.send({ type: 'TOGGLE_PAUSE' }, tab);
+        assert.equal(h.badges.get(8), '▶');
+        await event('PLAYBACK_ENDED', id);
+        assert.equal(h.badges.get(8), '');
+        assert.doesNotMatch(h.titles.get(8), /読み上げ中/);
+
+        await h.send({ type: 'GENERATE_VOICE', text: '再読。' }, tab);
+        await h.send({ type: 'PLAYBACK_PAGE_HIDDEN' }, tab);
+        assert.equal(h.badges.get(8), '');
+    }
     // Service Worker のメモリが消えていても、storage.session の再生宛先を復元して通知する。
     {
         const h = createHarness({ vv_playback_tab_id: 42 });
@@ -112,6 +151,8 @@ function createHarness(initialSession = {}, { rejectEnqueue = false, beforeOffsc
             { id: 'ext-id', tab: { id: 8 } });
         assert.equal(response.success, true);
         assert.equal(h.sessionData.vv_playback_tab_id.tabId, 8);
+        assert.equal(h.badges.get(7), '');
+        assert.equal(h.badges.get(8), '準備');
         assert.ok(h.tabMessages.some(({ tabId, message }) =>
             tabId === 7 && message.type === 'PLAYBACK_STOPPED'),
         '旧再生タブへ停止通知を送る');
