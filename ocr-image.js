@@ -1516,14 +1516,13 @@ function findFlowDiagram(mask, width, height) {
         if (arrows.length >= 24) return null;
         const vertical = h > w;
         const length = Math.max(w, h), span = Math.min(w, h);
-        // 部分選択で切れた軸は、枠の中央から選択端までの細い単色矩形に限定する。
-        if (span <= pad && length > span && count === length * span && nodes.some(n => {
+        // 軸が数画素だけ残ると縦横比は逆転する。選択端と枠の中心で方向を決める。
+        if (count > 1 && count === w * h && nodes.some(n => {
             const near = gap => gap > 0 && gap <= 2 * pad;
-            return vertical
-                ? Math.abs(x0 + x1 - n.x0 - n.x1) <= pad &&
-                    ((!y0 && near(n.y0 - y1)) || (y1 === height - 1 && near(y0 - n.y1)))
-                : Math.abs(y0 + y1 - n.y0 - n.y1) <= pad &&
-                    ((!x0 && near(n.x0 - x1)) || (x1 === width - 1 && near(x0 - n.x1)));
+            const atTopOrBottom = (!y0 && near(n.y0 - y1)) || (y1 === height - 1 && near(y0 - n.y1));
+            const atLeftOrRight = (!x0 && near(n.x0 - x1)) || (x1 === width - 1 && near(x0 - n.x1));
+            return (atTopOrBottom && w <= pad && Math.abs(x0 + x1 - n.x0 - n.x1) <= pad)
+                || (atLeftOrRight && h <= pad && Math.abs(y0 + y1 - n.y0 - n.y1) <= pad);
         })) continue;
         if (length < 2 * span || span <= pad) return null;
         // 軸を横向きに見て、片端だけが上下に広がることを確認する。

@@ -175,7 +175,7 @@ function specimen({ crossed, missing, side, extended, tall } = {}) {
     rect(110, 7, 20, 10);
     assert.equal(linked(), null);
     // 分岐の合流点は一度だけ読む。注記や向きの曖昧な線、閉路では推測しない。
-    const diagram = (edges, note = false) => {
+    const diagram = (edges, note = false, clip = 0) => {
         const pixels = new Uint8Array(180 * 180);
         const dot = (x, y) => { pixels[y * 180 + x] = 1; };
         const point = i => [25 + (i % 2) * 130, 25 + (i >> 1) * 130];
@@ -195,8 +195,16 @@ function specimen({ crossed, missing, side, extended, tall } = {}) {
             for (let v = -8; v <= 8; v++) draw(kind === "bar" ? 104 : 104 - Math.abs(v), v);
         }
         if (note) dot(90, 90);
+        // 正方形や横長に切れた縦軸でも、選択端と枠中心の位置は変わらない。
+        if (clip) {
+            for (let y = 51; y < 51 + clip; y++) for (let x = 153; x <= 156; x++) dot(x, y);
+            return context.findFlowDiagram(pixels.slice(0, 180 * (51 + clip)), 180, 51 + clip);
+        }
         return context.findFlowDiagram(pixels, 180, 180);
     };
+    for (let clip = 1; clip <= 5; clip++) {
+        assert.deepEqual(Array.from(diagram([[1, 0]], false, clip)?.boxes ?? [], b => b.bands[0].x0), [145, 15]);
+    }
     const fork = [[0, 1], [0, 2], [1, 3], [2, 3]];
     assert.deepEqual(Array.from(diagram(fork).boxes, b => [b.bands[0].x0, b.bands[0].y0]),
         [[15, 20], [145, 20], [15, 150], [145, 150]]);
