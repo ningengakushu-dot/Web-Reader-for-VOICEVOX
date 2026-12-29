@@ -13,6 +13,12 @@ content.parts.ocr = {
 
     startOcrSelection() {
         this.pendingPauseNotice = null;
+        // 選択画面が開いている間だけ、範囲読み上げの再実行を停止操作として扱う。
+        if (this.ocrOverlay && (this.isPlaying || this.isPreparingPlayback)) {
+            this.removeOcrOverlay();
+            this.sendPlaybackPageEvent("STOP_ALL");
+            return false;
+        }
         // 進行中のDOM抽出があれば、その結果から読み上げを開始しない。
         this.regionReadGeneration++;
         if (this.indicator) this.indicator.style.visibility = "";
@@ -27,7 +33,7 @@ content.parts.ocr = {
 
         const host = createVvRadioUiHost("vvradio-ocr-host");
         const parent = document.body || document.documentElement;
-        if (!parent || typeof host.attachShadow !== "function") return;
+        if (!parent || typeof host.attachShadow !== "function") return false;
         parent.appendChild(host);
         const root = host.attachShadow({ mode: "closed" });
 
@@ -58,7 +64,9 @@ content.parts.ocr = {
         overlay.id = "vvradio-ocr-overlay";
         const hint = document.createElement("div");
         hint.id = "vvradio-ocr-hint";
-        hint.textContent = "読み上げたい範囲をドラッグで選択（Escまたはクリックでキャンセル）";
+        hint.textContent = this.isPlaying || this.isPreparingPlayback
+            ? "ドラッグで範囲を選択（Esc・クリックで取消／もう一度範囲読み上げを押すと停止）"
+            : "読み上げたい範囲をドラッグで選択（Escまたはクリックでキャンセル）";
         const box = document.createElement("div");
         box.id = "vvradio-ocr-box";
         overlay.appendChild(hint);
@@ -98,9 +106,23 @@ content.parts.ocr = {
             box.style.display = "block";
         };
 
+        // 選択面がアイコンを覆うため、範囲読み上げに割り当てたボタンだけをここで判定する。
+        const isCaptureClick = (e, action) => {
+            if (action !== "capture" || !this.indicator || this.indicator.hidden ||
+                !(this.isPlaying || this.isPreparingPlayback)) return false;
+            const bounds = this.indicator.getBoundingClientRect();
+            const inside = (x, y) => x >= bounds.left && x < bounds.right &&
+                y >= bounds.top && y < bounds.bottom;
+            return inside(e.clientX, e.clientY) && (!state.dragging || inside(state.startX, state.startY));
+        };
+
         const onMouseUp = (e) => {
             if (!e.isTrusted || !state.dragging) return;
             const rect = currentRect(e);
+            if (rect.width < 12 && rect.height < 12 && isCaptureClick(e, this.leftAction)) {
+                this.startOcrSelection();
+                return;
+            }
             this.removeOcrOverlay();
             // 微小ドラッグ（クリック）はキャンセル扱い
             if (rect.width < 12 || rect.height < 12) {
@@ -118,6 +140,11 @@ content.parts.ocr = {
         };
 
         overlay.addEventListener("mousedown", onMouseDown);
+        overlay.addEventListener("contextmenu", (e) => {
+            if (!e.isTrusted || !isCaptureClick(e, this.rightAction)) return;
+            e.preventDefault();
+            this.startOcrSelection();
+        });
         window.addEventListener("mousemove", onMouseMove, true);
         window.addEventListener("mouseup", onMouseUp, true);
         window.addEventListener("keydown", onKeyDown, true);
@@ -135,6 +162,7 @@ content.parts.ocr = {
                 window.removeEventListener("keydown", onKeyDown, true);
             }
         };
+        return true;
     },
 
     removeOcrOverlay() {

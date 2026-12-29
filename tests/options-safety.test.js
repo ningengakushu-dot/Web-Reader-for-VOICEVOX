@@ -60,7 +60,7 @@ class MockElement {
 const ids = [
     'reader-toggle', 'reader-status',
     'speaker-select', 'save-btn', 'reset-btn', 'status-msg', 'loader',
-    'iconLeftClick-select', 'edit-shortcuts', 'reading-key', 'capture-key',
+    'icon-visible', 'iconLeftClick-select', 'edit-shortcuts', 'reading-key', 'capture-key',
     'iconRightClick-select', 'icon-styles', 'dot-palette', 'dot-color', 'dot-presets', 'iconStyle-preview', 'iconStyle-hint-character',
     'customIcon-row', 'customIcon-file', 'customIcon-clear',
     'speed-slider', 'speed-value', 'pitch-slider', 'pitch-value', 'intonation-slider',
@@ -160,7 +160,7 @@ const chrome = {
     storage: {
         local: {
             async get() { return stored; },
-            async set() {},
+            async set(value) { Object.assign(stored, value); },
             async remove() {}
         }
     }
@@ -358,6 +358,21 @@ setTimeout(async () => {
         assert.strictEqual(String(elements['intonation-slider'].value), '1');
         assert.strictEqual(String(elements['volume-slider'].value), '1');
         assert.strictEqual(String(elements['iconSize-slider'].value), '64');
+        const visible = elements['icon-visible'];
+        assert.equal(visible.checked, true);
+        visible.checked = false;
+        await visible.listeners.change();
+        assert.equal(stored.iconVisible, false);
+        visible.checked = true;
+        await visible.listeners.change();
+        assert.equal(stored.iconVisible, true);
+        const save = chrome.storage.local.set;
+        chrome.storage.local.set = async () => { throw new Error('storage failure'); };
+        visible.checked = false;
+        await visible.listeners.change();
+        assert.equal(visible.checked, true);
+        assert.equal(visible.disabled, false);
+        chrome.storage.local.set = save;
         assert.strictEqual(elements['iconStyle-preview'].style.backgroundImage, '',
             'unsafe stored image URLs must not reach CSS');
         assert.strictEqual(elements['speaker-select'].children.length, 1);

@@ -97,11 +97,11 @@ content.parts.reading = {
                     // ページ内OCR範囲選択はトップフレームのみが担当する
                     // （background も frameId: 0 を指定して送ってくる）
                     if (!this.isTopFrame) break;
-                    this.startOcrSelection();
+                    const selecting = this.startOcrSelection();
                     // 応答を返さないと送信側が「応答チャネルが閉じた」で失敗扱いになる。
                     // background 側はこれをフォールバック判断に使わないが、
                     // 無用な失敗ログを出さないためここで明示的に応答する。
-                    sendResponse({ success: true });
+                    sendResponse({ success: true, selecting });
                     break;
                 case "OCR_PROGRESS":
                     // トーストと見張りタイマーはトップフレームだけが持つ（全フレームへ

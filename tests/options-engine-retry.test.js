@@ -15,7 +15,7 @@ const ELEMENT_IDS = [
     'reader-toggle', 'reader-status',
     'speaker-select', 'save-btn', 'reset-btn', 'status-msg', 'loader', 'synthesisMode-select',
     'iconLeftClick-select', 'edit-shortcuts', 'reading-key', 'capture-key',
-    'iconRightClick-select', 'icon-styles', 'dot-palette', 'dot-color', 'dot-presets', 'iconStyle-preview', 'iconStyle-hint-character',
+    'icon-visible', 'iconRightClick-select', 'icon-styles', 'dot-palette', 'dot-color', 'dot-presets', 'iconStyle-preview', 'iconStyle-hint-character',
     'customIcon-row', 'customIcon-file', 'customIcon-clear',
     'speed-slider', 'speed-value', 'pitch-slider', 'pitch-value', 'intonation-slider',
     'intonation-value', 'volume-slider', 'volume-value', 'pause-slider', 'pause-value',

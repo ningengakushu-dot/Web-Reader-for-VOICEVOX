@@ -284,7 +284,8 @@ async function startCaptureOcr(tab) {
         }
         await guard.check();
         try {
-            await chrome.tabs.sendMessage(tab.id, { type: "START_OCR_SELECTION" }, { frameId: 0 });
+            const response = await chrome.tabs.sendMessage(tab.id, { type: "START_OCR_SELECTION" }, { frameId: 0 });
+            if (response?.selecting === false) return;
         } catch (err) {
             console.warn("Background: OCR範囲選択の開始通知に失敗:", err.message);
         }
