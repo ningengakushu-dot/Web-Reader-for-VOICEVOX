@@ -100,7 +100,7 @@ function specimen({ crossed, missing, side, extended, tall } = {}) {
 
     // 見出しなしの1行。折返しと縦中央の単行を同じベースラインで読むと混線する。
     function singleRow({ rules = true, aligned = true, offCenter = false, extra = false,
-        split = true, crossed = false, height = 52, wrapLast = false, tall = false } = {}) {
+        split = true, crossed = false, height = 52, omit = "", wrapLast = false, tall = false } = {}) {
         const width = 460;
         const data = new Uint8ClampedArray(width * height * 4).fill(255);
         function paint(x, y, w, h, gray = 50) {
@@ -115,10 +115,10 @@ function specimen({ crossed, missing, side, extended, tall } = {}) {
             paint(0, 6, width, 1);
             paint(0, 46, width, 2);
         }
-        paint(12, tall ? 12 : offCenter ? 12 : 20, 50, tall ? 29 : 12);
+        if (omit !== "left") paint(12, tall ? 12 : offCenter ? 12 : 20, 50, tall ? 29 : 12);
         paint(120, split ? 12 : 20, 240, 12);
         if (split) paint(aligned ? 121 : 162, 29, 75, 12);
-        paint(395, 20, 48, 12);
+        if (omit !== "right") paint(395, 20, 48, 12);
         if (crossed) paint(358, 16, 40, 8);
         if (extra) paint(120, 49, 32, 3);
         if (wrapLast) {
@@ -133,9 +133,36 @@ function specimen({ crossed, missing, side, extended, tall } = {}) {
         assert.deepEqual(Array.from(row?.boxes ?? [], b => b.bands.length), [1, 2, 1]);
     }
     assert.deepEqual(Array.from(singleRow({ wrapLast: true }).boxes, b => b.bands.length), [1, 2, 2]);
+    for (const omit of ["left", "right"]) {
+        assert.deepEqual(Array.from(singleRow({ omit })?.boxes ?? [], b => b.bands.length),
+            omit === "left" ? [2, 1] : [1, 2]);
+        assert.equal(singleRow({ omit, aligned: false }), null);
+    }
     for (const bad of [{ tall: true }, { aligned: false }, { offCenter: true }, { extra: true }, { split: false }, { crossed: true }]) {
         assert.equal(singleRow(bad), null, JSON.stringify(bad));
     }
+    // 枠の外の注記を捨てない。片方向の矢印だけを読み順の根拠にする。
+    const width = 240, mask = new Uint8Array(width * 64);
+    const rect = (x, y, w, h) => {
+        for (let j = y; j < y + h; j++) mask.fill(1, j * width + x, j * width + x + w);
+    };
+    for (const x of [0, 160]) {
+        rect(x, 0, 80, 1);
+        rect(x, 63, 80, 1);
+        rect(x, 0, 1, 64);
+        rect(x + 79, 0, 1, 64);
+        rect(x + 10, 25, 50, 12);
+    }
+    rect(90, 32, 60, 1);
+    const linked = () => context.findLinkedBoxes(mask, width, { x0: 0, x1: width, y0: 0, y1: 64 });
+    assert.equal(linked(), null);
+    for (let i = 1; i <= 8; i++) {
+        rect(90 + i, 32 - i, 2, 1);
+        rect(90 + i, 32 + i, 2, 1);
+    }
+    assert.deepEqual(Array.from(linked(), b => b.bands[0].x0), [170, 10]);
+    rect(110, 7, 20, 10);
+    assert.equal(linked(), null);
     // 大画像用の検査でも、縮小後の座標と認識に使う画像を同じ実体に保つ。
     const large = specimen();
     const document = context.document;

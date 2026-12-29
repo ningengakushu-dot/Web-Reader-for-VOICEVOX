@@ -77,7 +77,20 @@ const vertical = '<svg xmlns="http://www.w3.org/2000/svg" width="150" height="43
     + '<rect width="150" height="430" fill="white"/>'
     + '<g font-family="Yu Mincho" font-size="29" fill="#111" writing-mode="vertical-rl">'
     + '<text x="105" y="20">今日は朝から晴れです。</text><text x="48" y="20">明日も良い天気です。</text></g></svg>';
+const figures = {
+    graph: '<rect x="36" y="85" width="95" height="55" fill="#5085bf"/><rect x="325" y="20" width="95" height="120" fill="#5085bf"/><path d="M8 140H490" stroke="black"/><text x="30" y="174">前年度</text><text x="320" y="174">今年度</text>',
+    flow: '<rect x="9" y="9" width="200" height="166" fill="none" stroke="#333"/><rect x="300" y="9" width="190" height="166" fill="none" stroke="#333"/><path d="M215 90H290l-16 -10m16 10l-16 10" stroke="black" fill="none" stroke-width="3"/><text x="46" y="87">申請書を</text><text x="46" y="119">記入する</text><text x="353" y="103">提出する</text>',
+    ui: '<rect width="500" height="48" fill="#e0e8ff"/><text x="18" y="32">通知設定</text><text x="18" y="104">新着情報を</text><text x="18" y="136">通知する</text><text x="350" y="120">有効</text>'
+};
 const cases = [
+    { name: "wrapped then centered", grid: "row", rect: [150, 0, 530, 58], queries: rowCells.slice(1) },
+    { name: "centered then wrapped", grid: "row", rect: [0, 0, 310, 58], queries: rowCells.slice(0, 2) },
+    { name: "bar chart", grid: "graph", rect: [0, 0, 500, 190], queries: ["前年度", "今年度"] },
+    { name: "axis labels", grid: "graph", rect: [10, 144, 480, 186], queries: ["前年度", "今年度"] },
+    { name: "flow", grid: "flow", rect: [0, 0, 500, 190], queries: ["申請書を記入する", "提出する"] },
+    { name: "one step", grid: "flow", rect: [19, 52, 198, 139], queries: ["申請書を記入する"] },
+    { name: "settings", grid: "ui", rect: [0, 0, 500, 190], queries: ["通知設定", "新着情報を通知する", "有効"] },
+    { name: "settings value", grid: "ui", rect: [6, 65, 466, 158], queries: ["新着情報を通知する", "有効"] },
     { name: "single row with wrapped cell", grid: "row", rect: [0, 0, 530, 58],
         text: rowCells.join("\n"), queries: rowCells },
     { name: "short vertical columns", vertical: true, rect: [0, 0, 150, 430],
@@ -144,7 +157,11 @@ const server = createServer(async (req, res) => {
         if (url.pathname === "/vertical.svg") return res.writeHead(200, { "Content-Type": "image/svg+xml" }).end(vertical);
         if (url.pathname === "/grid.svg") {
             const open = url.searchParams.get("open");
-            const svg = open === "row" ? singleRow : open === "left" ? grid.replace("H10Z", "H10")
+            const svg = Object.hasOwn(figures, open)
+                ? '<svg xmlns="http://www.w3.org/2000/svg" width="500" height="190">'
+                    + '<rect width="500" height="190" fill="white"/><g font-family="Meiryo" font-size="24">'
+                    + figures[open] + '</g></svg>'
+                : open === "row" ? singleRow : open === "left" ? grid.replace("H10Z", "H10")
                 : open === "right" ? grid.replace("M10 10H510V170H10Z", "M510 10H10V170H510") : grid;
             return res.writeHead(200, { "Content-Type": "image/svg+xml" }).end(svg);
         }
@@ -242,6 +259,7 @@ try {
     const readEvent = type => worker.evaluate(type => illustrationTestEvents.find(message => message.type === type), type);
     const page = await browser.newPage();
     for (const sample of cases) {
+        sample.text ??= sample.queries?.join("\n");
         const scale = sample.scale ?? 1;
         const url = new URL(sample.nested ? "/outer" : sample.mixed ? "/mixed" : "/fixture", "http://127.0.0.1:" + port);
         url.searchParams.set("scale", scale);

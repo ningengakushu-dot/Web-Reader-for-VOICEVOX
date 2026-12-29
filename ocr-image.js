@@ -1345,8 +1345,72 @@ function findScaledHeaderGrid(canvas) {
     return grid?.headerGrid ? { ...grid, source } : null;
 }
 
-// 一行だけの選択では見出しも隣の行もない。折返しをまたぐ位置に
-// 単行セルが並んだときだけ、空白を列境界とする。通常の二段組は対象外。
+// 同じ高さに並んだ枠の内側だけを読む。枠間は水平な軸と片側の矢尻を
+// 確認できた場合だけ除外し、枝分かれや注釈のある図は通常認識に残す。
+function findLinkedBoxes(mask, width, span) {
+    const { x0, x1, y0, y1 } = span;
+    const top = mask.subarray(y0 * width + x0, y0 * width + x1);
+    if (!top[0] || !top.at(-1) || !top.includes(0)) return null;
+    const boxes = [];
+    let direction;
+    for (let x = x0; x < x1;) {
+        const start = x;
+        while (x < x1 && top[x - x0]) x++;
+        if (x - start < 24 || boxes.length >= 12) return null;
+        for (let i = start; i < x; i++) if (!mask[(y1 - 1) * width + i]) return null;
+        for (let y = y0; y < y1; y++) {
+            if (!mask[y * width + start] || !mask[y * width + x - 1]) return null;
+        }
+        const pad = OCR_RULE_MAX_THICKNESS_PX + 1;
+        const bands = gridTextBands(mask, width, start + pad, y0 + pad, x - pad, y1 - pad);
+        if (!bands.length || bands.some(b => b.y1 - b.y0 < 6 || b.x1 - b.x0 < b.y1 - b.y0)) return null;
+        boxes.push({ bands });
+        if (x === x1) break;
+        const gap = x;
+        while (x < x1 && !top[x - x0]) x++;
+        const [arrow, extra] = gridTextBands(mask, width, gap, y0, x, y1);
+        if (!arrow || extra || arrow.x1 - arrow.x0 < 2 * (arrow.y1 - arrow.y0)) return null;
+        const center = (arrow.y0 + arrow.y1) >> 1;
+        // 線端の結合で矢尻の先が中心から線幅分ずれることがある。
+        let continuous = false;
+        for (let y = Math.max(arrow.y0, center - pad); y < Math.min(arrow.y1, center + pad); y++) {
+            if (!mask.subarray(y * width + arrow.x0, y * width + arrow.x1).includes(0)) continuous = true;
+        }
+        if (!continuous) return null;
+        const mid = (arrow.x0 + arrow.x1) >> 1;
+        const shaft = (a, b) => {
+            const [line, next] = gridTextBands(mask, width, a, y0, b, y1);
+            return !!line && !next && line.y1 - line.y0 <= pad && line.x0 === a && line.x1 === b;
+        };
+        const left = shaft(arrow.x0, mid), right = shaft(mid, arrow.x1);
+        const step = left ? 1 : -1;
+        if (left === right || (direction && direction !== step)) return null;
+        direction = step;
+    }
+    return direction < 0 ? boxes.reverse() : boxes;
+}
+
+// 棒とラベルの対応を必須にする。軸上に数値や別の文字があれば除外しない。
+function matchesSolidBars(mask, width, drawing, columns) {
+    const { x0, x1, y0, y1 } = drawing;
+    let end = y1;
+    while (end > y0 && !mask.subarray((end - 1) * width + x0, (end - 1) * width + x1).includes(0)) end--;
+    const bars = getOcrIllustrationColumns(mask, width, { ...drawing, y1: end }, 1);
+    return bars.length === columns.length && bars.every(({ x0, x1 }, i) => {
+        const label = columns[i], h = label.y1 - label.y0;
+        if (x1 - x0 < h || Math.abs(x0 + x1 - label.x0 - label.x1) > 2 * h) return false;
+        let y = y0;
+        while (y < end && !mask[y * width + x0]) y++;
+        if (end - y < h) return false;
+        for (let j = y0; j < end; j++) {
+            if (mask.subarray(j * width + x0, j * width + x1).includes(j < y ? 1 : 0)) return false;
+        }
+        return true;
+    });
+}
+
+// 部分選択では左右どちらの列も選択外になり得る。列数ではなく、
+// 折返しと隣の単行の縦中央、または離れた短いラベルの配置で判定する。
 function findSingleGridRow(mask, width, height) {
     if (width <= height) return null;
     const spans = gridTextBands(mask, width, 0, 0, width, height);
@@ -1355,11 +1419,17 @@ function findSingleGridRow(mask, width, height) {
         && !mask.subarray(band.y0 * width, band.y1 * width).includes(0);
     if (rule(spans[0])) spans.shift();
     if (rule(spans.at(-1))) spans.pop();
-    if (spans.length !== 1) return null;
-    const columns = getOcrIllustrationColumns(mask, width, spans[0], 24);
-    if (columns.length < 3 || columns.length > 12) return null;
+    if (!spans.length || spans.length > 2) return null;
+    const row = spans.at(-1);
+    const columns = getOcrIllustrationColumns(mask, width, row, 24);
+    const result = boxes => ({ boxes, singleRow: true, background: 255, titleCount: 0, headerGrid: true });
+    if (columns.length === 1 && spans.length === 1) {
+        const linked = findLinkedBoxes(mask, width, row);
+        return linked ? result(linked) : null;
+    }
+    if (columns.length < 2 || columns.length > 12) return null;
     const boxes = [];
-    const middle = (spans[0].y0 + spans[0].y1) / 2;
+    const middle = (row.y0 + row.y1) / 2;
     let wrapped = false, single = false;
     for (const { x0, x1, y0, y1 } of columns) {
         const bands = gridTextBands(mask, width, x0, y0, x1, y1);
@@ -1374,10 +1444,23 @@ function findSingleGridRow(mask, width, height) {
         } else single = true;
         boxes.push({ bands });
     }
-    if (!wrapped || !single) return null;
+    if (!single) return null;
+    // 折返しの証拠がないときは、空白が字高の倍以上ある独立ラベルだけを分ける。
+    const h = row.y1 - row.y0;
+    if (!wrapped && columns.some((c, i) => c.x1 - c.x0 < 2 * h || c.x1 - c.x0 > 12 * h
+        || !mask.subarray(c.y0 * width + c.x0, c.y0 * width + c.x1).includes(0)
+        || (i && c.x0 - columns[i - 1].x1 < 2 * h))) return null;
+    if (spans.length === 2) {
+        const first = spans[0];
+        if (wrapped) {
+            if (Math.abs(first.x0 - row.x0) > 3 || first.x1 > columns[0].x1
+                || row.y0 - first.y1 < first.y1 - first.y0) return null;
+            boxes.unshift({ bands: [first] });
+        } else if (!matchesSolidBars(mask, width, first, columns)) return null;
+    }
     const heights = boxes.flatMap(box => box.bands.map(b => b.y1 - b.y0));
     if (Math.max(...heights) > Math.min(...heights) * 2) return null;
-    return { boxes, singleRow: true, background: 255, titleCount: 0, headerGrid: true };
+    return result(boxes);
 }
 
 function findOcrGrid(canvas, evidence) {
