@@ -155,6 +155,31 @@ function specimen({ crossed, missing, side, extended, tall } = {}) {
     assert.equal(context.chooseGridLine(note, [doubled]), note);
     assert.equal(context.chooseGridLine(note, [doubled, line("案内(ひかし口", 84)]).text, "案内(ひかし口)");
     assert.equal(context.chooseGridLine(line("アカウント", 65), [line("アウント", 93)]).text, "アカウント");
+    assert.equal(gridSpeechText(["≥ 12", "≤5", "A≥2", ">8"]), "12以上\n5以下\nA≥2\n>8");
+    const wedge = ["##......", ".####...", "...####.", ".....###", "...####.", ".####...", "##......", "........", "########"];
+    const symbol = rows => {
+        const mask = rows.map(row => row + "....##");
+        return context.gridComparator(Uint8Array.from(mask.join(""), ch => Number(ch === "#")), 14, rows.length);
+    };
+    assert.equal(symbol(wedge), "≥");
+    assert.equal(symbol(wedge.map(r => [...r].reverse().join(""))), "≤");
+    assert.equal(symbol(wedge.slice(0, -1)), "");
+    assert.equal(symbol(wedge.map(r => "########")), "");
+    assert.equal(context.gridRetryModes(line("案内された時刻から受付を開始します", 84), false).length, 0);
+    assert.ok(context.gridRetryModes(line("請求金額", 62), false).length);
+    const label = line("2カガイド-XYZ", 50), expanded = line("2ガイド-XYIZ", 90);
+    assert.equal(context.chooseGridLine(label, [expanded]), label);
+    assert.equal(context.chooseGridLine(label, [expanded, line("2ガイド-XYIZ", 70)]), expanded);
+    const noisy = line("駅前通りの受受付窓口", 60), clear = line("駅前通りの受付窓口", 93);
+    assert.equal(context.chooseGridLine(noisy, [clear]), noisy);
+    assert.equal(context.chooseGridLine(noisy, [clear, line(clear.text, 85)]), clear);
+    const amount = line("領収額は1100円", 54), lost = line("領収額は100円", 95);
+    assert.equal(context.chooseGridLine(amount, [lost, line(lost.text, 93)]), amount);
+    const low = line("招待が届きます", 83), other = line("案内が届きます", 70);
+    const variants = [other, line("案内が居きます", 67)];
+    assert.equal(context.chooseGridLine(low, variants), low);
+    assert.equal(context.chooseGridLine(low, variants, [line("案内が必要", 94), line("案内があります", 91)]), other);
+    assert.equal(context.chooseGridLine(line("コーヒー豆", 93), [line("コヒ豆", 94)]).text, "コーヒー豆");
     const gray = { width: 420 };
     const result = await recognizeOcrGrid(grid, gray, worker());
     assert.deepEqual(Array.from(splitText(gridSpeechText(result.cells))), [
