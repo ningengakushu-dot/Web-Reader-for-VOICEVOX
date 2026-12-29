@@ -174,6 +174,37 @@ function specimen({ crossed, missing, side, extended, tall } = {}) {
     assert.deepEqual(Array.from(linked(), b => b.bands[0].x0), [170, 10]);
     rect(110, 7, 20, 10);
     assert.equal(linked(), null);
+    // 分岐の合流点は一度だけ読む。注記や向きの曖昧な線、閉路では推測しない。
+    const diagram = (edges, note = false) => {
+        const pixels = new Uint8Array(180 * 180);
+        const dot = (x, y) => { pixels[y * 180 + x] = 1; };
+        const point = i => [25 + (i % 2) * 130, 25 + (i >> 1) * 130];
+        for (let i = 0; i < 4; i++) {
+            const [x, y] = point(i);
+            for (let v = -20; v <= 20; v++) {
+                for (let u = -20; u <= 20; u++) {
+                    if (Math.max(Math.abs(u), Math.abs(v)) === 20 || (Math.abs(u) < 11 && Math.abs(v) < 6)) dot(x + u, y + v);
+                }
+            }
+        }
+        for (const [a, b, kind] of edges) {
+            const [x, y] = point(a), [endX, endY] = point(b);
+            const dx = Math.sign(endX - x), dy = Math.sign(endY - y);
+            const draw = (u, v) => dot(x + dx * u + dy * v, y + dy * u + dx * v);
+            for (let u = 26; u <= 104; u++) draw(u, 0);
+            for (let v = -8; v <= 8; v++) draw(kind === "bar" ? 104 : 104 - Math.abs(v), v);
+        }
+        if (note) dot(90, 90);
+        return context.findFlowDiagram(pixels, 180, 180);
+    };
+    const fork = [[0, 1], [0, 2], [1, 3], [2, 3]];
+    assert.deepEqual(Array.from(diagram(fork).boxes, b => [b.bands[0].x0, b.bands[0].y0]),
+        [[15, 20], [145, 20], [15, 150], [145, 150]]);
+    assert.equal(diagram(fork, true), null);
+    assert.equal(diagram([[0, 1], [1, 3], [3, 2], [2, 0]]), null);
+    assert.equal(diagram([[0, 1], [2, 3]]), null);
+    assert.equal(diagram([[0, 1, "bar"], ...fork.slice(1)]), null);
+
     // 大画像用の検査でも、縮小後の座標と認識に使う画像を同じ実体に保つ。
     const large = specimen();
     const document = context.document;

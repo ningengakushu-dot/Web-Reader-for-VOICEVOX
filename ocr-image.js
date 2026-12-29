@@ -1466,6 +1466,117 @@ function findSingleGridRow(mask, width, height) {
     return result(boxes);
 }
 
+// 閉じた枠と直線の矢印からなる図だけを対象にする。外側に注釈がある場合や
+// 線が交差する場合に、文字を捨てたり結線を推測したりしない。
+function findFlowDiagram(mask, width, height) {
+    const first = mask.indexOf(1);
+    if (first < 0 || first % width + 24 > width || mask.subarray(first, first + 24).includes(0)) return null;
+    const remaining = mask.slice();
+    const nodes = [], arrows = [];
+    const pad = OCR_RULE_MAX_THICKNESS_PX + 1;
+    // 矢尻の先が枠に接する場合があるので、連結成分を調べる前に四辺を検証する。
+    for (let i = first; i < mask.length; i++) {
+        if (!remaining[i] || remaining[i - width] || (i % width && remaining[i - 1])) continue;
+        const x0 = i % width, y0 = Math.floor(i / width);
+        let x1 = x0, y1 = y0;
+        while (x1 + 1 < width && remaining[y0 * width + x1 + 1]) x1++;
+        if (x1 - x0 + 1 < 24) continue;
+        while (y1 + 1 < height && remaining[(y1 + 1) * width + x0] && remaining[(y1 + 1) * width + x1]) y1++;
+        if (y1 - y0 + 1 < 2 * pad + 6 || remaining.subarray(y1 * width + x0, y1 * width + x1 + 1).includes(0)) continue;
+        if (nodes.length >= 12) return null;
+        const bands = gridTextBands(mask, width, x0 + pad, y0 + pad, x1 + 1 - pad, y1 + 1 - pad);
+        if (!bands.length || bands.some(b => b.y1 - b.y0 < 6)) return null;
+        nodes.push({ x0, x1, y0, y1, bands, incoming: 0, next: [] });
+        for (let y = y0; y <= y1; y++) remaining.fill(0, y * width + x0, y * width + x1 + 1);
+    }
+    if (nodes.length < 2) return null;
+    const queue = new Int32Array(mask.length);
+    for (let i = first; i < mask.length; i++) {
+        if (!remaining[i]) continue;
+        const y0 = Math.floor(i / width);
+        let x0 = i % width, x1 = x0, y1 = y0;
+        let count = 1;
+        queue[0] = i;
+        remaining[i] = 0;
+        for (let j = 0; j < count; j++) {
+            const x = queue[j] % width, y = Math.floor(queue[j] / width);
+            x0 = Math.min(x0, x);
+            x1 = Math.max(x1, x);
+            y1 = Math.max(y1, y);
+            for (let r = Math.max(0, y - 1); r <= Math.min(height - 1, y + 1); r++) {
+                for (let c = Math.max(0, x - 1); c <= Math.min(width - 1, x + 1); c++) {
+                    const k = r * width + c;
+                    if (!remaining[k]) continue;
+                    queue[count++] = k;
+                    remaining[k] = 0;
+                }
+            }
+        }
+        const w = x1 - x0 + 1, h = y1 - y0 + 1;
+        if (arrows.length >= 24) return null;
+        const vertical = h > w;
+        const length = Math.max(w, h), span = Math.min(w, h);
+        // 部分選択で切れた軸は、枠の中央から選択端までの細い単色矩形に限定する。
+        if (span <= pad && length > span && count === length * span && nodes.some(n => {
+            const near = gap => gap > 0 && gap <= 2 * pad;
+            return vertical
+                ? Math.abs(x0 + x1 - n.x0 - n.x1) <= pad &&
+                    ((!y0 && near(n.y0 - y1)) || (y1 === height - 1 && near(y0 - n.y1)))
+                : Math.abs(y0 + y1 - n.y0 - n.y1) <= pad &&
+                    ((!x0 && near(n.x0 - x1)) || (x1 === width - 1 && near(x0 - n.x1)));
+        })) continue;
+        if (length < 2 * span || span <= pad) return null;
+        // 軸を横向きに見て、片端だけが上下に広がることを確認する。
+        const ink = (u, v) => vertical ? mask[(y0 + u) * width + x0 + v] : mask[(y0 + v) * width + x0 + u];
+        const middle = span >> 1;
+        let axis = false, start = false, end = false;
+        for (let v = 0; v < span; v++) {
+            let full = true;
+            for (let u = 0; u < length; u++) {
+                if (!ink(u, v)) full = false;
+                else if (Math.abs(v - middle) >= pad) {
+                    if (u < length / 2) start = true;
+                    else end = true;
+                }
+            }
+            if (full && Math.abs(v - middle) < pad) axis = true;
+        }
+        if (!axis || start === end) return null;
+        // T字の端子や太い終端は矢尻ではない。先端は両翼より先に出る。
+        const tip = start ? 0 : length - 1;
+        for (let v = 0; v < span; v++) {
+            if (Math.abs(v - middle) >= pad && ink(tip, v)) return null;
+        }
+        arrows.push({ x0, x1, y0, y1, vertical, start, span });
+    }
+    if (arrows.length < nodes.length - 1) return null;
+    for (const arrow of arrows) {
+        const { vertical, start, span } = arrow;
+        const [lo, hi, a, b] = vertical ? ["y0", "y1", "x0", "x1"] : ["x0", "x1", "y0", "y1"];
+        const aligned = nodes.filter(n => Math.abs(n[a] + n[b] - arrow[a] - arrow[b]) <= 2 * pad);
+        const left = aligned.filter(n => n[hi] < arrow[lo] && arrow[lo] - n[hi] <= span);
+        const right = aligned.filter(n => n[lo] > arrow[hi] && n[lo] - arrow[hi] <= span);
+        if (left.length !== 1 || right.length !== 1) return null;
+        const [from, to] = start ? [right[0], left[0]] : [left[0], right[0]];
+        if (from.next.includes(to)) return null;
+        from.next.push(to);
+        to.incoming++;
+    }
+    // 分岐は同じ深さの枠を画面順に、合流先は全ての入力を読んだ後に一度だけ読む。
+    const boxes = [];
+    while (boxes.length < nodes.length) {
+        const level = nodes.filter(n => !n.incoming);
+        if (!level.length || (!boxes.length && level.length !== 1)) return null;
+        for (const n of level) {
+            boxes.push({ bands: n.bands });
+            n.incoming = -1;
+            for (const to of n.next) to.incoming--;
+        }
+    }
+    return { boxes, background: 255, titleCount: 0, headerGrid: true };
+}
+
+
 function findOcrGrid(canvas, evidence) {
     const { width, height } = canvas;
     // 文字帯の最小高さ6pxが2本、帯を分ける空白が2px必要。
@@ -1485,7 +1596,7 @@ function findGridWithinBudget(canvas, evidence) {
             || (background ? findHeaderGrid(pixels, mask, width, height) : null);
         if (grid) return grid;
     }
-    return background ? findSingleGridRow(mask, width, height) : null;
+    return background ? findSingleGridRow(mask, width, height) || findFlowDiagram(mask, width, height) : null;
 }
 
 function findClosedGrid(mask, width, height, background, evidence) {
