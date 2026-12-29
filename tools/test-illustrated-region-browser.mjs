@@ -65,12 +65,21 @@ const grid = '<svg xmlns="http://www.w3.org/2000/svg" width="520" height="180">'
     + '<text x="24" y="99">市役所の</text><text x="24" y="137">正面玄関</text>'
     + '<text x="255" y="119">午前九時</text></g></svg>';
 const gridCells = ["集合場所", "開始時間", "市役所の正面玄関", "午前九時"];
+const singleRow = '<svg xmlns="http://www.w3.org/2000/svg" width="530" height="58">'
+    + '<rect width="530" height="58" fill="white"/>'
+    + '<g font-family="Meiryo" font-size="18">'
+    + '<text x="12" y="36">集合場所</text>'
+    + '<text x="170" y="24">市役所の</text><text x="170" y="48">正面玄関</text>'
+    + '<text x="380" y="36">午前九時</text></g></svg>';
+const rowCells = ["集合場所", "市役所の正面玄関", "午前九時"];
 const gridWithBody = [bodyBefore, ...gridCells, bodyAfter];
 const vertical = '<svg xmlns="http://www.w3.org/2000/svg" width="150" height="430">'
     + '<rect width="150" height="430" fill="white"/>'
     + '<g font-family="Yu Mincho" font-size="29" fill="#111" writing-mode="vertical-rl">'
     + '<text x="105" y="20">今日は朝から晴れです。</text><text x="48" y="20">明日も良い天気です。</text></g></svg>';
 const cases = [
+    { name: "single row with wrapped cell", grid: "row", rect: [0, 0, 530, 58],
+        text: rowCells.join("\n"), queries: rowCells },
     { name: "short vertical columns", vertical: true, rect: [0, 0, 150, 430],
         text: "今日は朝から晴れです。明日も良い天気です。", queries: ["今日は朝から晴れです。", "明日も良い天気です。"] },
     { name: "multiline grid", grid: true, rect: [0, 0, 520, 180],
@@ -135,7 +144,7 @@ const server = createServer(async (req, res) => {
         if (url.pathname === "/vertical.svg") return res.writeHead(200, { "Content-Type": "image/svg+xml" }).end(vertical);
         if (url.pathname === "/grid.svg") {
             const open = url.searchParams.get("open");
-            const svg = open === "left" ? grid.replace("H10Z", "H10")
+            const svg = open === "row" ? singleRow : open === "left" ? grid.replace("H10Z", "H10")
                 : open === "right" ? grid.replace("M10 10H510V170H10Z", "M510 10H10V170H510") : grid;
             return res.writeHead(200, { "Content-Type": "image/svg+xml" }).end(svg);
         }

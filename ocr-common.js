@@ -1306,7 +1306,8 @@ async function recognizeOcrGrid(grid, gray, worker, budget) {
         let confidence = 100;
         for (const group of groups) {
             if (!group.length) continue;
-            const result = await recognizeGridBatch(group, gray, worker, budget, grid.background, true, null, group === wide, true);
+            const result = await recognizeGridBatch(group, gray, worker, budget, grid.background,
+                { headerGrid: true, wide: group === wide, scaled: true });
             if (!result) break;
             confidence = Math.min(confidence, result.confidence);
             group.forEach((box, i) => byBox.set(box, result.cells[i]));
@@ -1322,7 +1323,8 @@ async function recognizeOcrGrid(grid, gray, worker, budget) {
     const groups = [grid.boxes.slice(0, grid.titleCount), grid.boxes.slice(grid.titleCount)];
     for (const boxes of groups) {
         if (!boxes.length) continue;
-        const result = await recognizeGridBatch(boxes, gray, worker, budget, grid.background, true, probe);
+        const result = await recognizeGridBatch(boxes, gray, worker, budget, grid.background,
+            { headerGrid: true, probe, singleRow: grid.singleRow });
         if (!result) return null;
         cells.push(...result.cells);
         confidence = Math.min(confidence, result.confidence);
@@ -1494,19 +1496,43 @@ function gridRetryModes(line, wrap, scaled = false, weakNext = false) {
     return scaled ? ["narrow", "dense", "tall", "compressed"] : ["enlarge", "binary"];
 }
 
-async function refineGridLines(gray, original, strips, lines, worker, budget, scaled) {
+// 小さい混植ラベルでは漢字と細い英字を同時に誤ることがある。
+// 異なる3画像の全文が一致しても、字数の変化や無関係な字の置き換えは認めない。
+function chooseMixedGridLabel(base, candidates) {
+    if (base.confidence >= 60 || candidates.length !== 3) return base;
+    const best = candidates.reduce((a, b) => a.confidence > b.confidence ? a : b);
+    const a = base.text.replace(/\s/g, ""), b = best.text.replace(/\s/g, "");
+    if (best.confidence < 70 || a.length !== b.length
+        || candidates.some(c => c.text.replace(/\s/g, "") !== b)) return base;
+    let han = 0, latin = 0;
+    for (let i = 0; i < a.length; i++) {
+        if (a[i] === b[i]) continue;
+        if (/^\p{Script=Han}{2}$/u.test(a[i] + b[i])) han++;
+        else if (/^(?:0[Oo]|[1|][Il])$/.test(a[i] + b[i])) latin++;
+        else return base;
+    }
+    return han <= 1 && latin <= 1 ? best : base;
+}
+
+async function refineGridLines(gray, original, strips, lines, worker, budget, scaled, singleRow) {
     if (budget && (!budget.remaining || Date.now() >= budget.deadline)) return;
     const background = scaled ? measureOcrInkPolarity(readOcrCanvasPixels(gray)).mean : 255;
     const variants = [];
+    const mixedLabels = new Set();
     let width = 0, height = 16;
     for (const [index, s] of strips.entries()) {
         const wrap = strips[index - 1]?.cell === s.cell;
         const weakNext = strips[index + 1]?.cell === s.cell && lines[index + 1].confidence < OCR_CONFIDENCE_ACCEPT;
-        const modes = gridRetryModes(lines[index], wrap, scaled, weakNext);
+        const line = lines[index];
+        const mixed = singleRow && s.h < 14 && line.confidence < 60
+            && /\p{Script=Han}/u.test(line.text) && /[A-Za-z]/.test(line.text);
+        if (mixed) mixedLabels.add(index);
+        const modes = mixed ? ["mixed", "mixedPadded", "mixedSmall"] : gridRetryModes(line, wrap, scaled, weakNext);
         if (!modes.length) continue;
         const ink = scaled ? gridInkBounds(gray, s, background) : s;
         // 縮小表での倍率・縦横比比較は docs/OCR-ACCURACY.md を参照。
         const shapes = {
+            mixedSmall: [3, 1.1, 180], mixed: [4, 1.1, 180], mixedPadded: [4, 1.1, 190],
             enlarge: [2.25, 1], binary: [1.5, 1, 170], continuation: [2, 1, 170],
             compact: [1.75, 0.75], narrow: [1.75, 0.9], dense: [2.25, 0.85, 170],
             broad: [2, 1.2, 200], thick: [2, 1.1, 140], fine: [2.25, 0.9, 170],
@@ -1515,7 +1541,7 @@ async function refineGridLines(gray, original, strips, lines, worker, budget, sc
         for (const mode of modes) {
             const [scale, ratio, cutoff] = shapes[mode];
             const copy = mode === "binary" && !wrap;
-            const padded = mode === "broad" || mode === "thick";
+            const padded = mode === "mixedPadded" || mode === "mixedSmall" || mode === "broad" || mode === "thick";
             const src = padded ? { x: ink.x - 1, y: ink.y - 1, w: ink.w + 2, h: ink.h + 2 }
                 : mode === "original" ? s : ink;
             const dw = copy ? s.dw : Math.round(src.w * scale * ratio);
@@ -1545,18 +1571,29 @@ async function refineGridLines(gray, original, strips, lines, worker, budget, sc
     if (!retry) return;
     const { data } = retry;
     const groups = new Map();
+    const seen = new Set();
+    const ambiguous = new Set();
     forEachOcrLine(data.blocks, line => {
         if (!line.bbox || !line.text?.trim()) return;
         const v = variants.find(v => line.bbox.y0 >= v.top && line.bbox.y1 <= v.top + v.dh);
         if (!v) return;
+        if (mixedLabels.has(v.index)) {
+            if (seen.has(v)) ambiguous.add(v.index);
+            seen.add(v);
+        }
         if (!groups.has(v.index)) groups.set(v.index, []);
         groups.get(v.index).push(line);
     });
     const context = lines.slice();
-    for (const [i, candidates] of groups) lines[i] = chooseGridLine(lines[i], candidates, context);
+    for (const [i, candidates] of groups) {
+        if (ambiguous.has(i)) continue;
+        lines[i] = mixedLabels.has(i) ? chooseMixedGridLabel(lines[i], candidates)
+            : chooseGridLine(lines[i], candidates, context);
+    }
 }
 
-async function recognizeGridBatch(boxes, gray, worker, budget, background, headerGrid = false, probe, wide = false, scaled = false) {
+async function recognizeGridBatch(boxes, gray, worker, budget, background,
+    { headerGrid = false, probe, wide = false, scaled = false, singleRow = false } = {}) {
     // セルごとの認識では、ブラウザーで小さな見出しにも各1秒以上を要した。
     // 行間を確保した一枚の画像で認識し、座標で各行を元のセルに戻す。
     const strips = [];
@@ -1566,7 +1603,9 @@ async function recognizeGridBatch(boxes, gray, worker, budget, background, heade
         // 部分選択の幅は字の大きさを表さない。行高中央値16pxの実測で、
         // 2倍だと行名が崩れた。小さい文字の拡大は残し、中央値28pxで頭打ちにする。
         const heights = boxes.flatMap(box => box.bands.map(b => b.y1 - b.y0)).sort((a, b) => a - b);
-        scale = Math.max(1.5, Math.min(2, wide ? 2 : 2000 / (probe?.width ?? gray.width), 28 / heights[Math.floor(heights.length / 2)]));
+        // 単一行の字高中央値12pxでは2倍で仮名が重複し、閉じ括弧も落ちた。
+        const widthScale = wide ? 2 : 2000 / (probe?.width ?? gray.width);
+        scale = Math.max(1.5, Math.min(singleRow ? 2.25 : 2, widthScale, 28 / heights[Math.floor(heights.length / 2)]));
     }
     const gap = 16;
     let width = 0, height = gap;
@@ -1607,8 +1646,8 @@ async function recognizeGridBatch(boxes, gray, worker, budget, background, heade
         const center = (line.bbox.y0 + line.bbox.y1) / 2;
         if (!(center >= strip.top && center < strip.top + strip.dh)) return null;
     }
-    // 表題や1行だけの画像で追加認識のために本文の予算を消費しない。
-    if (headerGrid && boxes.length >= 3) await refineGridLines(gray, canvas, strips, lines, worker, budget, scaled);
+    // 少数の表題だけで本文の再認識の予算を消費しない。
+    if (headerGrid && boxes.length >= 3) await refineGridLines(gray, canvas, strips, lines, worker, budget, scaled, singleRow);
     for (const [i, strip] of strips.entries()) {
         const text = lines[i].text.trim();
         cells[strip.cell].push(headerGrid ? gridNumericLabel(gray, strip, text) : text);

@@ -97,6 +97,45 @@ function specimen({ crossed, missing, side, extended, tall } = {}) {
     }
     assert.equal(bodyOnly(false)?.boxes.length, 24);
     assert.equal(bodyOnly(true), null);
+
+    // 見出しなしの1行。折返しと縦中央の単行を同じベースラインで読むと混線する。
+    function singleRow({ rules = true, aligned = true, offCenter = false, extra = false,
+        split = true, crossed = false, height = 52, wrapLast = false, tall = false } = {}) {
+        const width = 460;
+        const data = new Uint8ClampedArray(width * height * 4).fill(255);
+        function paint(x, y, w, h, gray = 50) {
+            for (let j = y; j < y + h; j++) {
+                for (let i = x; i < x + w; i++) {
+                    const p = (j * width + i) * 4;
+                    data.fill(gray, p, p + 3);
+                }
+            }
+        }
+        if (rules) {
+            paint(0, 6, width, 1);
+            paint(0, 46, width, 2);
+        }
+        paint(12, tall ? 12 : offCenter ? 12 : 20, 50, tall ? 29 : 12);
+        paint(120, split ? 12 : 20, 240, 12);
+        if (split) paint(aligned ? 121 : 162, 29, 75, 12);
+        paint(395, 20, 48, 12);
+        if (crossed) paint(358, 16, 40, 8);
+        if (extra) paint(120, 49, 32, 3);
+        if (wrapLast) {
+            paint(395, 12, 48, 29, 255);
+            paint(395, 12, 48, 12);
+            paint(395, 29, 40, 12);
+        }
+        return findOcrGrid({ width, height, getContext: () => ({ getImageData: () => ({ data }) }) });
+    }
+    for (const bounds of [{}, { rules: false }, { height: 66 }]) {
+        const row = singleRow(bounds);
+        assert.deepEqual(Array.from(row?.boxes ?? [], b => b.bands.length), [1, 2, 1]);
+    }
+    assert.deepEqual(Array.from(singleRow({ wrapLast: true }).boxes, b => b.bands.length), [1, 2, 2]);
+    for (const bad of [{ tall: true }, { aligned: false }, { offCenter: true }, { extra: true }, { split: false }, { crossed: true }]) {
+        assert.equal(singleRow(bad), null, JSON.stringify(bad));
+    }
     // 大画像用の検査でも、縮小後の座標と認識に使う画像を同じ実体に保つ。
     const large = specimen();
     const document = context.document;
@@ -144,6 +183,14 @@ function specimen({ crossed, missing, side, extended, tall } = {}) {
         } };
     }
     const line = (text, confidence) => ({ text, confidence });
+    const uncertain = line("東館-0B", 12);
+    const matches = [line("束館-OB", 62), line("束館-OB", 75), line("束館-OB", 80)];
+    assert.equal(context.chooseMixedGridLabel(uncertain, matches), matches[2]);
+    assert.equal(context.chooseMixedGridLabel(uncertain, matches.slice(1)), uncertain);
+    assert.equal(context.chooseMixedGridLabel(line("東館-0B", 90), matches).text, "東館-0B");
+    assert.equal(context.chooseMixedGridLabel(uncertain, matches.map(c => ({ ...c, text: "束館-ZB" }))), uncertain);
+    assert.equal(context.chooseMixedGridLabel(uncertain, [matches[0], matches[1], line("束館-0B", 85)]), uncertain);
+    assert.equal(context.chooseMixedGridLabel(uncertain, Array.from({ length: 3 }, () => line("別名-DC", 90))), uncertain);
     const weak = line("A1区", 64), strong = line("AI区", 84);
     assert.equal(context.chooseGridLine(weak, [strong, line("A1区", 32)]), strong);
     assert.equal(context.chooseGridLine(strong, [weak]), strong);

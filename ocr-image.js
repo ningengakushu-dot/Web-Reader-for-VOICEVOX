@@ -1345,9 +1345,45 @@ function findScaledHeaderGrid(canvas) {
     return grid?.headerGrid ? { ...grid, source } : null;
 }
 
+// 一行だけの選択では見出しも隣の行もない。折返しをまたぐ位置に
+// 単行セルが並んだときだけ、空白を列境界とする。通常の二段組は対象外。
+function findSingleGridRow(mask, width, height) {
+    if (width <= height) return null;
+    const spans = gridTextBands(mask, width, 0, 0, width, height);
+    // 全幅の細い上下罫線は列間の空白をふさぐ。文字や部分的な線は除外しない。
+    const rule = band => band && band.y1 - band.y0 < 6
+        && !mask.subarray(band.y0 * width, band.y1 * width).includes(0);
+    if (rule(spans[0])) spans.shift();
+    if (rule(spans.at(-1))) spans.pop();
+    if (spans.length !== 1) return null;
+    const columns = getOcrIllustrationColumns(mask, width, spans[0], 24);
+    if (columns.length < 3 || columns.length > 12) return null;
+    const boxes = [];
+    const middle = (spans[0].y0 + spans[0].y1) / 2;
+    let wrapped = false, single = false;
+    for (const { x0, x1, y0, y1 } of columns) {
+        const bands = gridTextBands(mask, width, x0, y0, x1, y1);
+        if (!bands.length || bands.length > 2 || bands.some(b => b.y1 - b.y0 < 6)) return null;
+        const [a, b] = bands;
+        // 実測では各列の中心のずれは1px未満。見出しなしの表と同じ3pxの
+        // 許容範囲で、別の行の文字や折返しに見える字下げを拒否する。
+        if (Math.abs((a.y0 + bands.at(-1).y1) / 2 - middle) > 3) return null;
+        if (b) {
+            if (Math.abs(a.x0 - b.x0) > 3 || b.y0 - a.y1 > a.y1 - a.y0) return null;
+            wrapped = true;
+        } else single = true;
+        boxes.push({ bands });
+    }
+    if (!wrapped || !single) return null;
+    const heights = boxes.flatMap(box => box.bands.map(b => b.y1 - b.y0));
+    if (Math.max(...heights) > Math.min(...heights) * 2) return null;
+    return { boxes, singleRow: true, background: 255, titleCount: 0, headerGrid: true };
+}
+
 function findOcrGrid(canvas, evidence) {
     const { width, height } = canvas;
-    if (width < 100 || height < 60) return null;
+    // 文字帯の最小高さ6pxが2本、帯を分ける空白が2px必要。
+    if (width < 100 || height < 14) return null;
     if (width * height > OCR_ILLUSTRATION_MAX_AREA) return findScaledHeaderGrid(canvas);
     return findGridWithinBudget(canvas, evidence);
 }
@@ -1358,8 +1394,12 @@ function findGridWithinBudget(canvas, evidence) {
     const { width, height } = canvas;
     const pixels = readOcrCanvasPixels(canvas);
     const { mask, background } = buildOcrInkMask(pixels, width, height);
-    return findClosedGrid(mask, width, height, background, evidence)
-        || (background ? findHeaderGrid(pixels, mask, width, height) : null);
+    if (height >= 60) {
+        const grid = findClosedGrid(mask, width, height, background, evidence)
+            || (background ? findHeaderGrid(pixels, mask, width, height) : null);
+        if (grid) return grid;
+    }
+    return background ? findSingleGridRow(mask, width, height) : null;
 }
 
 function findClosedGrid(mask, width, height, background, evidence) {
