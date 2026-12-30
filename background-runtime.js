@@ -101,7 +101,9 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
                 if (owner?.tabId !== sender.tab.id || (owner.documentId && owner.documentId !== sender.documentId)) {
                     throw new Error("再生対象が変わりました");
                 }
-                return sendToOffscreen({ type: "TOGGLE_PAUSE_AUDIO" });
+                const result = await sendToOffscreen({ type: "TOGGLE_PAUSE_AUDIO" });
+                await setPlaybackOwner({ ...owner, phase: result.paused ? "paused" : "playing" });
+                return result;
             }), sendResponse, result => result);
             return true;
 
@@ -245,6 +247,9 @@ chrome.runtime.onConnect?.addListener(port => {
 async function forwardPlaybackEvent(message) {
     const owner = await getPlaybackOwner();
     if (!owner || owner.requestId !== message.requestId || owner.stopFailed) return;
+    if (message.type === "PLAYBACK_STARTED" && !owner.phase) {
+        await setPlaybackOwner({ ...owner, phase: "playing" });
+    }
     if (message.type === "PLAYBACK_ENDED" || message.terminal === true) await setPlaybackOwner(null);
     if (!pendingVoiceStarts.has(owner.tabId) && !pendingVoiceStops.has(owner.tabId)) {
         notifyTab(owner.tabId, { ...message, requestId: owner.uiRequestId ?? owner.requestId }, "再生状態の転送失敗");
@@ -260,6 +265,7 @@ function cancelPreparingRegions() {
         if (!pending.fromRegion || pending.cancelled) continue;
         pending.cancelled = true;
         pendingVoiceStarts.delete(pending.tabId);
+        refreshReadingBadge(pending.tabId);
         notifyVoiceRequest(pending, "PLAYBACK_STOPPED");
     }
 }
@@ -268,6 +274,7 @@ function queueVoiceStart(text, tabId, documentId, fromRegion = false) {
     if (!fromRegion) cancelPreparingRegions();
     const start = { tabId, fromRegion, requestId: crypto.randomUUID(), documentId, cancelled: false };
     pendingVoiceStarts.set(tabId, start);
+    refreshReadingBadge(tabId);
     notifyVoiceRequest(start, "PLAYBACK_PREPARING");
     const isCurrent = () => !start.cancelled && pendingVoiceStarts.get(tabId) === start;
     const cancelled = { success: true, cancelled: true };
@@ -337,7 +344,10 @@ function queueVoiceStart(text, tabId, documentId, fromRegion = false) {
             console.error("Background: 準備エラー:", err);
             return { success: false, error, reported: tabId != null };
         } finally {
-            if (pendingVoiceStarts.get(tabId) === start && !start.cancelled) pendingVoiceStarts.delete(tabId);
+            if (pendingVoiceStarts.get(tabId) === start && !start.cancelled) {
+                pendingVoiceStarts.delete(tabId);
+                refreshReadingBadge(tabId);
+            }
         }
     });
 }
@@ -392,7 +402,10 @@ function queueVoiceStop(tabId, { navigating = false, documentId } = {}) {
             notifyStop(target, "PLAYBACK_STOP_FAILED", error);
             throw new Error(error);
         } finally {
-            if (start && pendingVoiceStarts.get(tabId) === start) pendingVoiceStarts.delete(tabId);
+            if (start && pendingVoiceStarts.get(tabId) === start) {
+                pendingVoiceStarts.delete(tabId);
+                refreshReadingBadge(tabId);
+            }
             if (pendingVoiceStops.get(tabId) === stop) pendingVoiceStops.delete(tabId);
         }
     });

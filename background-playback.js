@@ -15,7 +15,9 @@ function getPlaybackOwner() {
 }
 
 async function setPlaybackOwner(owner) {
+    const tabId = owner?.tabId ?? playbackOwner?.tabId;
     playbackOwner = owner;
+    refreshReadingBadge(tabId);
     try {
         if (owner) {
             await chrome.storage.session.set({ [PLAYBACK_TAB_STORAGE_KEY]: owner });

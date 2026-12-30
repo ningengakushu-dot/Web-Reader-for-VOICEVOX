@@ -43,6 +43,7 @@ async function setReaderEnabled(allowed) {
     if (allowed) return;
     for (const start of pendingVoiceStarts.values()) {
         start.cancelled = true;
+        refreshReadingBadge(start.tabId);
         notifyVoiceRequest(start, "PLAYBACK_STOPPED");
     }
     await Promise.all([
@@ -382,8 +383,10 @@ function beginRegion(tabId, documentId) {
         if (previous && previous.tabId !== tabId) finishRegion(previous);
         const region = { tabId, documentId, requestId: ++ocrRequestSeq };
         activeRegion = null;
+        if (previous) refreshReadingBadge(previous.tabId);
         await chrome.storage.session.set({ [REGION_KEY]: region });
         activeRegion = region;
+        refreshReadingBadge(tabId);
         return region;
     });
 }
@@ -394,6 +397,7 @@ function invalidatePendingOcr(tabId, documentId) {
         if (!region || (tabId != null && region.tabId !== tabId)
             || (documentId && region.documentId !== documentId)) return;
         activeRegion = null;
+        refreshReadingBadge(region.tabId);
         finishRegion(region);
         await chrome.storage.session.remove(REGION_KEY);
     });
@@ -410,6 +414,7 @@ function completeRegion(request, documentId) {
     return withRegion(async region => {
         if (!region || region.tabId !== request.tabId || region.requestId !== request.requestId) return;
         if (documentId && region.documentId !== documentId) return;
+        token.accepted = true;
         token.documentId = region.documentId;
         activeRegion = null;
         await chrome.storage.session.remove(REGION_KEY);
@@ -431,7 +436,10 @@ function completeRegion(request, documentId) {
         }
         finishRegion(region);
         return { playback: queueVoiceStart(request.text, region.tabId, region.documentId, true) };
-    }).finally(() => completingRegions.delete(token));
+    }).finally(() => {
+        completingRegions.delete(token);
+        if (token.accepted) refreshReadingBadge(token.tabId);
+    });
 }
 
 // OCR_COMPLETE はメッセージ応答チャネルを保持せず、要求IDだけを往復させる。
@@ -522,6 +530,46 @@ async function blobToDataUrl(blob) {
 const badgeClearTimers = new Map();
 // manifest.json の action.default_title と同一。エラー通知後に戻すため保持する。
 const ACTION_DEFAULT_TITLE = "画面をキャプチャしてOCR読み上げ（画像・PDF向け）";
+const READING_BADGES = {
+    preparing: { text: "•", color: "#808080", title: "読み上げ準備中" },
+    playing: { text: "▶", color: "#808080", title: "読み上げ中" },
+    paused: { text: "Ⅱ", color: "#808080", title: "一時停止中" },
+    failed: { text: "ERR", color: "#bc1745", title: "読み上げの停止に失敗しました" }
+};
+
+// ページ内アイコンの有無に依存せず、古い音声の終了より新しい準備を優先する。
+function refreshReadingBadge(tabId) {
+    if (!Number.isInteger(tabId) || !chrome.action.setBadgeText) return;
+    const pending = pendingVoiceStarts.get(tabId);
+    const preparing = activeRegion?.tabId === tabId || (pending && !pending.cancelled);
+    if (!preparing && playbackOwner === undefined) {
+        void getPlaybackOwner().then(() => refreshReadingBadge(tabId));
+        return;
+    }
+    const owner = playbackOwner?.tabId === tabId ? playbackOwner : null;
+    let badge;
+    if (preparing) badge = READING_BADGES.preparing;
+    else if (owner?.stopFailed) badge = READING_BADGES.failed;
+    else if (owner) badge = READING_BADGES[owner.phase ?? "preparing"];
+
+    // タブの終了と競合しても音声操作には影響させない。
+    const ignoreClosedTab = operation => Promise.resolve(operation).catch(() => {});
+    if (badgeClearTimers.has(tabId)) {
+        if (!badge) return;
+        clearTimeout(badgeClearTimers.get(tabId));
+        badgeClearTimers.delete(tabId);
+    }
+    if (badge) {
+        ignoreClosedTab(chrome.action.setBadgeBackgroundColor({ tabId, color: badge.color }));
+        if (chrome.action.setBadgeTextColor) {
+            ignoreClosedTab(chrome.action.setBadgeTextColor({ tabId, color: "#ffffff" }));
+        }
+    }
+    ignoreClosedTab(chrome.action.setBadgeText({ tabId, text: badge?.text ?? "" }));
+    ignoreClosedTab(chrome.action.setTitle({ tabId,
+        title: badge ? badge.title + "\n" + ACTION_DEFAULT_TITLE : ACTION_DEFAULT_TITLE }));
+}
+
 // ページ内にUIを出せない画面（chrome:// 等）での唯一の通知手段。
 // バッジは3文字程度しか出せないため、理由は必ずツールチップにも入れる。
 // 失敗したタブに限定して表示する（全タブのアイコンに ERR が出ないように）。
@@ -537,6 +585,7 @@ function flashActionBadge(tabId, text, title) {
     if (badgeClearTimers.has(timerKey)) clearTimeout(badgeClearTimers.get(timerKey));
     badgeClearTimers.set(timerKey, setTimeout(() => {
         badgeClearTimers.delete(timerKey);
+        if (Number.isInteger(tabId)) return refreshReadingBadge(tabId);
         swallow(chrome.action.setBadgeText({ ...target, text: "" }));
         swallow(chrome.action.setTitle({ ...target, title: ACTION_DEFAULT_TITLE }));
     }, 3000));
@@ -676,7 +725,9 @@ function getPlaybackOwner() {
 }
 
 async function setPlaybackOwner(owner) {
+    const tabId = owner?.tabId ?? playbackOwner?.tabId;
     playbackOwner = owner;
+    refreshReadingBadge(tabId);
     try {
         if (owner) {
             await chrome.storage.session.set({ [PLAYBACK_TAB_STORAGE_KEY]: owner });
@@ -906,7 +957,9 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
                 if (owner?.tabId !== sender.tab.id || (owner.documentId && owner.documentId !== sender.documentId)) {
                     throw new Error("再生対象が変わりました");
                 }
-                return sendToOffscreen({ type: "TOGGLE_PAUSE_AUDIO" });
+                const result = await sendToOffscreen({ type: "TOGGLE_PAUSE_AUDIO" });
+                await setPlaybackOwner({ ...owner, phase: result.paused ? "paused" : "playing" });
+                return result;
             }), sendResponse, result => result);
             return true;
 
@@ -1050,6 +1103,9 @@ chrome.runtime.onConnect?.addListener(port => {
 async function forwardPlaybackEvent(message) {
     const owner = await getPlaybackOwner();
     if (!owner || owner.requestId !== message.requestId || owner.stopFailed) return;
+    if (message.type === "PLAYBACK_STARTED" && !owner.phase) {
+        await setPlaybackOwner({ ...owner, phase: "playing" });
+    }
     if (message.type === "PLAYBACK_ENDED" || message.terminal === true) await setPlaybackOwner(null);
     if (!pendingVoiceStarts.has(owner.tabId) && !pendingVoiceStops.has(owner.tabId)) {
         notifyTab(owner.tabId, { ...message, requestId: owner.uiRequestId ?? owner.requestId }, "再生状態の転送失敗");
@@ -1065,6 +1121,7 @@ function cancelPreparingRegions() {
         if (!pending.fromRegion || pending.cancelled) continue;
         pending.cancelled = true;
         pendingVoiceStarts.delete(pending.tabId);
+        refreshReadingBadge(pending.tabId);
         notifyVoiceRequest(pending, "PLAYBACK_STOPPED");
     }
 }
@@ -1073,6 +1130,7 @@ function queueVoiceStart(text, tabId, documentId, fromRegion = false) {
     if (!fromRegion) cancelPreparingRegions();
     const start = { tabId, fromRegion, requestId: crypto.randomUUID(), documentId, cancelled: false };
     pendingVoiceStarts.set(tabId, start);
+    refreshReadingBadge(tabId);
     notifyVoiceRequest(start, "PLAYBACK_PREPARING");
     const isCurrent = () => !start.cancelled && pendingVoiceStarts.get(tabId) === start;
     const cancelled = { success: true, cancelled: true };
@@ -1142,7 +1200,10 @@ function queueVoiceStart(text, tabId, documentId, fromRegion = false) {
             console.error("Background: 準備エラー:", err);
             return { success: false, error, reported: tabId != null };
         } finally {
-            if (pendingVoiceStarts.get(tabId) === start && !start.cancelled) pendingVoiceStarts.delete(tabId);
+            if (pendingVoiceStarts.get(tabId) === start && !start.cancelled) {
+                pendingVoiceStarts.delete(tabId);
+                refreshReadingBadge(tabId);
+            }
         }
     });
 }
@@ -1197,7 +1258,10 @@ function queueVoiceStop(tabId, { navigating = false, documentId } = {}) {
             notifyStop(target, "PLAYBACK_STOP_FAILED", error);
             throw new Error(error);
         } finally {
-            if (start && pendingVoiceStarts.get(tabId) === start) pendingVoiceStarts.delete(tabId);
+            if (start && pendingVoiceStarts.get(tabId) === start) {
+                pendingVoiceStarts.delete(tabId);
+                refreshReadingBadge(tabId);
+            }
             if (pendingVoiceStops.get(tabId) === stop) pendingVoiceStops.delete(tabId);
         }
     });
