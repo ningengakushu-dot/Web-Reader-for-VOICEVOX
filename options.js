@@ -5,6 +5,25 @@ document.addEventListener('DOMContentLoaded', () => {
     const statusMsg = document.getElementById('status-msg');
     const loader = document.getElementById('loader');
     const iconLeftClickSelect = document.getElementById('iconLeftClick-select');
+    const iconVisible = document.getElementById('icon-visible');
+    iconVisible.disabled = true;
+    chrome.storage.onChanged?.addListener((changes, area) => {
+        if (area === 'local' && changes.iconVisible) {
+            iconVisible.checked = changes.iconVisible.newValue !== false;
+        }
+    });
+    iconVisible.addEventListener('change', async () => {
+        iconVisible.disabled = true;
+        const visible = iconVisible.checked;
+        try {
+            await chrome.storage.local.set({ iconVisible: visible });
+        } catch {
+            iconVisible.checked = !visible;
+            showStatus('ページ内アイコンの表示設定を保存できませんでした。', 'error');
+        } finally {
+            iconVisible.disabled = false;
+        }
+    });
     const actionValue = (value, fallback) =>
         ['reading', 'pause', 'capture', 'options'].includes(value) ? value : fallback;
     function clickSettings() {
@@ -177,7 +196,7 @@ document.addEventListener('DOMContentLoaded', () => {
         // 保存済み設定の復元はエンジンの起動状態に依存しない。
         // キャラクター一覧の取得失敗でスライダーやアイコン設定まで初期化されないよう、
         // storage の読み出しを先に済ませてから一覧の取得を試みる。
-        const storageKeys = ['speakerId', 'synthesisMode', 'iconLeftClickAction', 'iconRightClickAction', 'iconStyle', 'dotColor',
+        const storageKeys = ['speakerId', 'synthesisMode', 'iconVisible', 'iconLeftClickAction', 'iconRightClickAction', 'iconStyle', 'dotColor',
             CHARACTER_ICON_STORAGE_KEY, CUSTOM_ICON_STORAGE_KEY, ...sliders.map(s => s.key)];
         let result = {};
         try {
@@ -202,6 +221,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
             dotColor.value = typeof result.dotColor === 'string' && /^#[0-9a-f]{6}$/i.test(result.dotColor)
                 ? result.dotColor : colors[0][1];
+            iconVisible.checked = result.iconVisible !== false;
+            iconVisible.disabled = false;
             const savedStyle = result.iconStyle;
             const style = ICON_STYLE_VALUES.includes(savedStyle) ? savedStyle : SETTING_DEFAULTS.iconStyle;
             for (const choice of iconStyles.elements) choice.checked = choice.value === style;
