@@ -96,7 +96,23 @@ function processDiagram(edges) {
 const forkEdges = [[1, 0], [1, 2], [0, 3], [2, 5], [3, 4], [5, 4]];
 const snakeEdges = [[2, 1], [1, 0], [0, 3], [3, 4], [4, 5]];
 
+const sections = ["受付", "展示", "休憩", "出口"];
+const cards = sections.map((label, i) =>
+    `<g transform="translate(${10 + i % 2 * 250} ${10 + Math.floor(i / 2) * 110})">
+        <rect width="220" height="86" rx="16" stroke="#1576ec" stroke-dasharray="2 2" fill="#ddf2ff"/>
+        <g fill="none" stroke="#223344" stroke-width="2">
+            <rect x="22" y="18" width="50" height="50"/><circle cx="47" cy="43" r="${10 + i}"/>
+        </g><text x="100" y="53">${label}</text></g>`).join("");
+const captions = ["入場券を購入する", "展示室を見学する", "出口へ移動する"];
+const steps = captions.map((label, i) =>
+    `<g transform="translate(${90 + i * 220} 0)" text-anchor="middle">
+        <circle cx="0" cy="130" r="54" fill="none" stroke="#145ee0" stroke-width="6"/>
+        <rect x="-27" y="103" width="54" height="54" stroke="#222" stroke-width="3" fill="none"/>
+        <text y="${i === 1 ? 30 : 225}">${label.slice(0, 4)}</text>
+        <text y="${i === 1 ? 60 : 255}">${label.slice(4)}</text></g>`).join("");
 const figures = {
+    cards: cards + '<path d="M32 230v25h110 M468 230v25H358" fill="none" stroke="#333" stroke-width="2"/><text x="181" y="262">館内案内</text>',
+    steps,
     fork: processDiagram(forkEdges),
     reverse: processDiagram(forkEdges.map(([a, b]) => [b, a])),
     snake: processDiagram(snakeEdges),
@@ -105,6 +121,12 @@ const figures = {
     ui: '<rect width="500" height="48" fill="#e0e8ff"/><text x="18" y="32">通知設定</text><text x="18" y="104">新着情報を</text><text x="18" y="136">通知する</text><text x="350" y="120">有効</text>'
 };
 const cases = [
+    { name: "icons beside labels", grid: "cards", rect: [0, 0, 500, 290], queries: [...sections, "館内案内"] },
+    { name: "only top pair", grid: "cards", rect: [4, 6, 490, 104], queries: sections.slice(0, 2) },
+    { name: "only left column", grid: "cards", rect: [4, 6, 240, 218], queries: [sections[0], sections[2]] },
+    { name: "alternating wrapped captions", grid: "steps", rect: [0, 0, 650, 290], queries: captions },
+    { name: "cards between paragraphs", grid: "cards", mixed: true, rect: [0, 0, 800, 710],
+        queries: [bodyBefore, ...sections, "館内案内", bodyAfter] },
     { name: "wrapped then centered", grid: "row", rect: [150, 0, 530, 58], queries: rowCells.slice(1) },
     { name: "centered then wrapped", grid: "row", rect: [0, 0, 310, 58], queries: rowCells.slice(0, 2) },
     { name: "bar chart", grid: "graph", rect: [0, 0, 500, 190], queries: ["前年度", "今年度"] },
@@ -186,7 +208,7 @@ const server = createServer(async (req, res) => {
         if (url.pathname === "/vertical.svg") return res.writeHead(200, { "Content-Type": "image/svg+xml" }).end(vertical);
         if (url.pathname === "/grid.svg") {
             const open = url.searchParams.get("open");
-            const size = ["fork", "reverse", "snake"].includes(open)
+            const size = ["fork", "reverse", "snake", "cards", "steps"].includes(open)
                 ? 'width="710" height="290"' : 'width="500" height="190"';
             const svg = Object.hasOwn(figures, open)
                 ? '<svg xmlns="http://www.w3.org/2000/svg" ' + size + '>'
