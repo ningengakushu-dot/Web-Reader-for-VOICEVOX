@@ -11,6 +11,32 @@ const context = vm.createContext({
 vm.runInContext(source, context);
 const { findOcrGrid, recognizeOcrGrid, gridSpeechText } = context;
 
+// 図だけ・説明が片方しかない・対応しない文字がある場合には、
+// 一部の語だけを成功結果として返さない。
+function iconRow(mode) {
+    const width = 420, height = 166;
+    const pixels = new Uint8ClampedArray(width * height * 4).fill(255);
+    function fill(x, y, w, h, color = [24, 24, 24]) {
+        for (let j = y; j < y + h; j++) {
+            for (let i = x; i < x + w; i++) pixels.set(color, 4 * (j * width + i));
+        }
+    }
+    for (const x of [90, 330]) {
+        fill(x - 60, 36, 120, 3, [10, 90, 220]);
+        fill(x - 25, 49, 50, 47);
+        fill(x - 22, 52, 44, 41, [255, 255, 255]);
+        if (mode === "empty" || (mode === "missing" && x === 330)) continue;
+        fill(x - 31, 110, 62, 16);
+        fill(x - 23, 132, 46, 16);
+    }
+    if (mode === "extra") fill(160, 112, 54, 16);
+    if (mode === "title") fill(175, 8, 70, 16);
+    return { width, height, getContext: () => ({ getImageData: () => ({ data: pixels }) }) };
+}
+for (const mode of ["empty", "missing", "extra"]) assert.equal(findOcrGrid(iconRow(mode)), null);
+assert.deepEqual(Array.from(findOcrGrid(iconRow("title")).boxes,
+    box => Array.from(box.bands, b => b.x0)), [[175], [59, 67], [299, 307]]);
+
 function specimen(cols, { open, broken, side, single, tight, dense, gap = 0 } = {}) {
     const width = cols * 92 + 21, height = dense ? 433 : tight ? 101 : 161;
     const top = tight ? 0 : 30;
