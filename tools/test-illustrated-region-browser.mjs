@@ -126,6 +126,8 @@ const cases = [
         text: "今日は朝から晴れです。明日も良い天気です。", queries: ["今日は朝から晴れです。", "明日も良い天気です。"] },
     { name: "multiline grid", grid: true, rect: [0, 0, 520, 180],
         text: gridCells.join("\n"), queries: gridCells },
+    { name: "grid without bottom or right border", grid: true, rect: [0, 0, 490, 156], queries: gridCells },
+    { name: "grid without top or left border", grid: true, rect: [16, 16, 520, 180], queries: gridCells },
     { name: "grid between paragraphs", grid: true, mixed: true, rect: [0, 0, 800, 710],
         text: gridWithBody.join("\n"), queries: gridWithBody },
     { name: "open left grid", grid: "left", rect: [0, 0, 520, 180],

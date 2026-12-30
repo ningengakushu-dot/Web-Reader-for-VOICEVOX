@@ -45,6 +45,17 @@ function specimen(cols, { open, broken, side, single, tight, dense, gap = 0 } = 
     return { width, height, getContext: () => ({ getImageData: () => ({ data: pixels }) }) };
 }
 
+function crop(source, x, y, right, bottom) {
+    const width = right - x, height = bottom - y;
+    const input = source.getContext().getImageData().data;
+    const data = new Uint8ClampedArray(width * height * 4);
+    for (let j = 0; j < height; j++) {
+        const start = ((y + j) * source.width + x) * 4;
+        data.set(input.subarray(start, start + width * 4), j * width * 4);
+    }
+    return { width, height, getContext: () => ({ getImageData: () => ({ data }) }) };
+}
+
 (async () => {
     const evidence = {};
     const open = findOcrGrid(specimen(2, { open: true }), evidence);
@@ -60,6 +71,29 @@ function specimen(cols, { open, broken, side, single, tight, dense, gap = 0 } = 
     assert.equal(findOcrGrid(specimen(2, { single: true })), null);
     assert.equal(findOcrGrid(specimen(4, { tight: true })).boxes.length, 8);
     const dense = { tight: true, dense: true };
+    const sheet = specimen(6, dense);
+    const corners = specimen(3, { tight: true });
+    for (const x of [10, 286]) corners.getContext().getImageData().data.fill(255, x * 4, x * 4 + 4);
+    assert.equal(findOcrGrid(corners).boxes.length, 6);
+    const clippedTitle = specimen(3);
+    const outside = specimen(3, dense);
+    const data = outside.getContext().getImageData().data;
+    for (let y = 134; y < 141; y++) data.fill(0, y * outside.width * 4, (y * outside.width + 6) * 4);
+    assert.equal(findOcrGrid(crop(outside, 0, 0, 290, 141)), null);
+    assert.equal(findOcrGrid(crop(clippedTitle, 0, 14, 280, 127)).boxes.length, 6);
+    assert.equal(findOcrGrid(crop(clippedTitle, 0, 0, 280, 127)).boxes.length, 7);
+    assert.equal(findOcrGrid(crop(sheet, 105, 34, 376, 130)).boxes.length, 6);
+    assert.equal(findOcrGrid(crop(sheet, 0, 0, 280, 95)).boxes.length, 6);
+    for (const x of [0, 10, 12]) for (const y of [0, 1, 3]) {
+        for (const right of [280, 287, 291]) for (const bottom of [128, 133, 138]) {
+            const result = findOcrGrid(crop(sheet, x, y, right, bottom));
+            const expected = Array.from({ length: 9 }, (_, i) => [
+                16 + (i % 3) * 92 - x, [8, 40, 108][Math.floor(i / 3)] - y, i === 3 ? 2 : 1
+            ]);
+            assert.deepEqual(Array.from(result?.boxes ?? [], b =>
+                [b.bands[0].x0, b.bands[0].y0, b.bands.length]), expected, [x, y, right, bottom].join());
+        }
+    }
     const boxes = findOcrGrid(specimen(6, { ...dense, gap: 1 })).boxes;
     assert.equal(boxes.length, 54);
     assert.equal(boxes[0].bands[0].x1, 42);
