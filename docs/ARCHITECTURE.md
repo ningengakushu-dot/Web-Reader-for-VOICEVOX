@@ -50,7 +50,7 @@ Offscreen は音声要求を受け取ると寿命監視用のポートを開く�
 ## Offscreen の責務分割
 
 - `offscreen-entry.js`: 共有状態の初期化と background からのメッセージ受付。
-- `offscreen-ocr.js` は同梱の OCR コードを必要時に読み込み、要求を直列化し、進捗とワーカー寿命を管理する。
+- `offscreen-ocr.js` は同梱の OCR コード（`vendor/tesseract/tesseract.min.js` → `tesseract-cache-config.js` → `ocr-image.js` → `ocr-layout.js` → `ocr-refine.js` → `ocr-common.js`）を必要時に読み込み、要求を直列化し、進捗とワーカー寿命を管理する。
 - `offscreen-streaming.js` は対応機能の判定、PCM の検証と再生、取り消し、通常方式への切り替えを担当する。
 - `offscreen-audio.js`: 合成キュー、先読み、VOICEVOX API、再生、停止、世代トークンによる stale 処理破棄。
 
@@ -86,7 +86,8 @@ Content Script は物理分割後も、再注入時の stale instance 置換、b
 - 設定画面: `tests/options-safety.test.js`
 - アイコンドラッグ: `tests/indicator-drag.test.js`。別オリジンiframe越しのChrome確認は `node tools/test-indicator-drag-browser.mjs`（`tools/ocr-e2e` の依存を使用、`OCR_CHROMIUM` で実行ファイルを指定）。捕捉・透明なドラッグ面・文書監視は `indicatorDragCleanup` を通じて `deactivate` で一括解放する。
 - Runtime Messaging: `tests/runtime-messaging.test.js`
-- OCR: `tests/ocr-*.test.js`（汎用レイアウト解析は `tests/ocr-layout.test.js`）と `tools/ocr-*`、汎用実ページ自動評価基盤は `tools/reading-eval/`、精度根拠は `docs/OCR-ACCURACY.md` および `docs/READING-ACCURACY-IMPROVEMENT-2026.md`
+- DOM 範囲抽出・ブロック分割: `tests/dom-text-blocks.test.js`
+- OCR: `tests/ocr-*.test.js`（汎用レイアウト解析は `tests/ocr-layout.test.js`）と `tools/ocr-*`、汎用実ページ自動評価基盤は [`tools/reading-eval/README.md`](../tools/reading-eval/README.md)、精度根拠は [`docs/OCR-ACCURACY.md`](OCR-ACCURACY.md) および [`docs/READING-ACCURACY-IMPROVEMENT-2026.md`](READING-ACCURACY-IMPROVEMENT-2026.md)
 
 ## パッケージと CI
 
