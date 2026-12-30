@@ -23,7 +23,8 @@ function iconRow(mode) {
     }
     for (const x of [90, 330]) {
         fill(x - 60, 36, 120, 3, [10, 90, 220]);
-        fill(x - 25, 49, 50, 47);
+        fill(x - 25, 49, 50, 47, mode === "badge" ? [0, 85, 120] : undefined);
+        if (mode === "badge" && x === 330) fill(x - 13, 12, 26, 27);
         fill(x - 22, 52, 44, 41, [255, 255, 255]);
         if (mode === "empty" || (mode === "missing" && x === 330)) continue;
         fill(x - 31, 110, 62, 16);
@@ -34,6 +35,8 @@ function iconRow(mode) {
     return { width, height, getContext: () => ({ getImageData: () => ({ data: pixels }) }) };
 }
 for (const mode of ["empty", "missing", "extra"]) assert.equal(findOcrGrid(iconRow(mode)), null);
+assert.deepEqual(Array.from(findOcrGrid(iconRow("badge")).boxes,
+    box => Array.from(box.bands, b => b.x0)), [[59, 67], [299, 307]]);
 assert.deepEqual(Array.from(findOcrGrid(iconRow("title")).boxes,
     box => Array.from(box.bands, b => b.x0)), [[175], [59, 67], [299, 307]]);
 

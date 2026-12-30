@@ -1589,13 +1589,19 @@ function findIconLabels(pixels, width, height) {
         if (colored >= width / 8) break;
     }
     if (colored < width / 8) return null;
+    // 暗い有彩色の線画は原寸では残るが、縮小や圧縮により彩度が変わる。
+    // 最初の対応付けが成立しなければ、明度だけでも同じ配置条件を検査する。
+    return iconLabelMaskLayout(pixels, width, height, true) || iconLabelMaskLayout(pixels, width, height, false);
+}
+
+function iconLabelMaskLayout(pixels, width, height, neutral) {
     const mask = new Uint8Array(width * height);
     for (let p = 0, i = 0; p < mask.length; p++, i += 4) {
         if (pixels[i + 3] !== 255) continue;
         const r = pixels[i], g = pixels[i + 1], b = pixels[i + 2];
         const hi = Math.max(r, g, b), chroma = hi - Math.min(r, g, b);
         // ClearType の黒い縦画には赤・青の成分が残る。
-        if (hi < 150 && (chroma < 54 || g < 64)) mask[p] = 1;
+        if (hi < 150 && (!neutral || chroma < 54 || g < 64)) mask[p] = 1;
     }
     // 縮小された点線の孤立画素が、隣り合う語の空白をふさぐ。
     for (let p = 0; p < mask.length; p++) {
@@ -1688,26 +1694,31 @@ function orderIconLabels(items, height) {
     }
     // 折返した各行が同じ図を中心として並び、全ての図に一つずつ
     // 説明がある場合のみ、上付きと下付きを区別せず左から読む。
-    icons.sort((a, b) => a.x0 - b.x0);
-    if (icons.some((b, i) => i && b.x0 <= icons[i - 1].x1)) return null;
-    const boxes = icons.map(() => ({ bands: [] }));
-    const top = Math.min(...icons.map(b => b.y0));
+    // 図の真上に載る小さな状態マークには独立した説明がない。
+    const columns = icons.filter(mark => !icons.some(icon => mark.y1 < icon.y0
+        && icon.y0 - mark.y1 <= 2 * size && h(mark) < h(icon) * 0.6
+        && mark.x0 >= icon.x0 && mark.x1 <= icon.x1));
+    if (columns.length < 2) return null;
+    columns.sort((a, b) => a.x0 - b.x0);
+    if (columns.some((b, i) => i && b.x0 <= columns[i - 1].x1)) return null;
+    const boxes = columns.map(() => ({ bands: [] }));
+    const top = Math.min(...columns.map(b => b.y0));
     const heading = [];
     for (const label of labels) {
-        const i = icons.findIndex(icon => Math.abs(cx(label) - cx(icon)) < size);
+        const i = columns.findIndex(icon => Math.abs(cx(label) - cx(icon)) < size);
         if (i >= 0) {
             boxes[i].bands.push(label);
-        } else if (label.y1 < top - size && label.x0 >= icons[0].x0 && label.x1 <= icons.at(-1).x1) {
+        } else if (label.y1 < top - size && label.x0 >= columns[0].x0 && label.x1 <= columns.at(-1).x1) {
             heading.push(label);
         } else {
             // 破線上の小さな記号は図の間に収まり、下の各列の字高よりも小さい。
-            const between = icons.some((a, j) => j && icons[j - 1].x1 < label.x0 && label.x1 < a.x0
+            const between = columns.some((a, j) => j && columns[j - 1].x1 < label.x0 && label.x1 < a.x0
                 && label.y0 >= a.y0 && label.y1 <= a.y1);
             if (!between || h(label) >= 0.8 * size) return null;
         }
     }
     for (const [i, { bands }] of boxes.entries()) {
-        const icon = icons[i];
+        const icon = columns[i];
         if (bands.length < 2 || bands.length > 6) return null;
         bands.sort((a, b) => a.y0 - b.y0);
         if (!(bands.at(-1).y1 < icon.y0 || bands[0].y0 > icon.y1)
@@ -1715,14 +1726,19 @@ function orderIconLabels(items, height) {
     }
     if (heading.length > 1) return null;
     if (heading.length) boxes.unshift({ bands: heading });
-    // 字高12～14pxの折返しで、上下の薄い画を切ると濁点の誤認・重複が出た。
+    // 字高12～13pxの折返しでは上下1pxだけだと濁点の誤認・重複が出た。
+    // 文字帯の外側を最大3px残す。隣の行の画素は含めない。
     for (const { bands } of boxes) {
-        for (const b of bands) {
-            b.y0 = Math.max(0, b.y0 - 1);
-            b.y1 = Math.min(height, b.y1 + 1);
+        const margin = bands.length > 1 && size <= 13 ? 3 : 1;
+        let previousEnd = 0;
+        for (const [i, b] of bands.entries()) {
+            b.y0 = Math.max(previousEnd, b.y0 - margin);
+            previousEnd = b.y1;
+            b.y1 = Math.min(bands[i + 1]?.y0 ?? height, b.y1 + margin);
         }
     }
-    return result(boxes);
+    // 小さな本文に合わせた倍率では英字の大文字と小文字が混ざるため、表題は別に照合する。
+    return { ...result(boxes), titleCount: heading.length };
 }
 
 function findOcrGrid(canvas, evidence) {
