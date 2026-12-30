@@ -560,7 +560,9 @@ function refreshReadingBadge(tabId) {
     }
     if (badge) {
         ignoreClosedTab(chrome.action.setBadgeBackgroundColor({ tabId, color: badge.color }));
-        ignoreClosedTab(chrome.action.setBadgeTextColor({ tabId, color: "#ffffff" }));
+        if (chrome.action.setBadgeTextColor) {
+            ignoreClosedTab(chrome.action.setBadgeTextColor({ tabId, color: "#ffffff" }));
+        }
     }
     ignoreClosedTab(chrome.action.setBadgeText({ tabId, text: badge?.text ?? "" }));
     ignoreClosedTab(chrome.action.setTitle({ tabId,
