@@ -214,7 +214,14 @@ async function readMixedRegion(canvas, selection, scale, mixed, getOcrWorker) {
         const height = Math.min(canvas.height - y, Math.round(rect.height * scale));
         if (width < 36 || height < 32 || width * height > OCR_ILLUSTRATION_MAX_AREA) continue;
         const crop = cropToOcrCanvas(canvas, x, y, width, height);
-        const grid = findOcrGrid(crop);
+        const evidence = mixed.images.length === 1 && !mixed.gridOnly ? {} : null;
+        const grid = findOcrGrid(crop, evidence);
+        if (evidence?.openTable) {
+            // 開放表は単独時と同じくセルの照合に失敗したら画像だけを通常認識する。
+            const data = await recognizeWithOrientation(crop, getOcrWorker);
+            labels[i] = data.cells ? gridSpeechText(data.cells) : cleanForSpeech(normalizeOcrText(data.text));
+            continue;
+        }
         if (grid) {
             worker ??= await getOcrWorker("jpn");
             budget ??= createIllustrationBudget();
@@ -224,6 +231,7 @@ async function readMixedRegion(canvas, selection, scale, mixed, getOcrWorker) {
                 continue;
             }
         }
+        if (mixed.gridOnly) return null;
         const layout = findOcrIllustrationLayout(crop);
         if (!layout?.panels?.length && !layout?.callouts) continue;
         worker ??= await getOcrWorker("jpn");
@@ -241,7 +249,7 @@ async function readMixedRegion(canvas, selection, scale, mixed, getOcrWorker) {
         const result = await recognizeOcrIllustration(layout, grayscale, primary, worker, budget);
         if (result?.text) labels[i] = cleanForSpeech(normalizeOcrText(result.text));
     }
-    if (!labels.some(Boolean)) return mixed.fallback;
+    if (!labels.some(Boolean)) return mixed.gridOnly ? null : mixed.fallback;
     const text = joinMixedRegion(mixed.parts, labels);
     return text && text.length <= 200000 ? text : mixed.fallback;
 }
@@ -294,11 +302,15 @@ async function recognizeRegion({ dataUrl, rect, viewportWidth, tabId, requestId,
                 text = await withOcrTimeout(readMixedRegion(canvas, rect, scale, mixed, runtime.workers.get),
                     OCR_RECOGNIZE_TIMEOUT_MS, "図版の文字認識がタイムアウトしました。");
             } catch (error) {
+                // 表を含むことが前提の要求では、前後の本文だけを成功として返さない。
+                if (mixed.gridOnly) throw error;
                 if (error.isOcrTimeout) runtime.workers.terminate();
                 text = mixed.fallback;
             }
-            complete({ text });
-            return;
+            if (text !== null) {
+                complete({ text });
+                return;
+            }
         }
 
         // 組版方向（横書き/縦書き）を自動判定して認識する。

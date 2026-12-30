@@ -1285,17 +1285,338 @@ function cleanForSpeech(text) {
 
 // 行内の折り返しは従来の正規化に任せ、確定したセル境界だけを合成単位として残す。
 async function recognizeOcrGrid(grid, gray, worker, budget) {
+    if (!grid.headerGrid) return recognizeGridBatch(grid.boxes, gray, worker, budget, grid.background);
+    // 検出用の縮小画像を再拡大すると細い線が消える。文字は元画像から直接切り出す。
+    const probe = grid.source;
+    if (probe && gray.width <= probe.width * 2 && gray.height <= probe.height * 2 && !budget) {
+        // 長文に合わせて全行を並べると余白だけで画素上限を超える。
+        // 最大幅の半分以下のセルを分け、全グループの照合が成功した時だけ元順に戻す。
+        const rx = gray.width / probe.width, ry = gray.height / probe.height;
+        const boxes = grid.boxes.map(box => ({ bands: box.bands.map(b => ({
+            x0: Math.round(b.x0 * rx), x1: Math.round(b.x1 * rx),
+            y0: Math.round(b.y0 * ry), y1: Math.round(b.y1 * ry)
+        })) }));
+        const body = boxes.slice(grid.titleCount);
+        const widths = body.map(box => Math.max(...box.bands.map(b => b.x1 - b.x0)));
+        const max = Math.max(...widths);
+        const wide = body.filter((_, i) => widths[i] > max / 2);
+        const groups = [boxes.slice(0, grid.titleCount), wide,
+            body.filter((_, i) => widths[i] <= max / 2)];
+        const byBox = new Map();
+        let confidence = 100;
+        for (const group of groups) {
+            if (!group.length) continue;
+            const result = await recognizeGridBatch(group, gray, worker, budget, grid.background,
+                { headerGrid: true, wide: group === wide, scaled: true });
+            if (!result) break;
+            confidence = Math.min(confidence, result.confidence);
+            group.forEach((box, i) => byBox.set(box, result.cells[i]));
+        }
+        if (byBox.size === boxes.length) {
+            const cells = boxes.map(box => byBox.get(box));
+            return { cells, text: cells.join("\n\n"), confidence };
+        }
+    }
+    // 全セルの幅を表題に合わせると余白だけで画素予算を超える。
+    const cells = [];
+    let confidence = 100;
+    const groups = [grid.boxes.slice(0, grid.titleCount), grid.boxes.slice(grid.titleCount)];
+    for (const boxes of groups) {
+        if (!boxes.length) continue;
+        const result = await recognizeGridBatch(boxes, gray, worker, budget, grid.background,
+            { headerGrid: true, probe, singleRow: grid.singleRow });
+        if (!result) return null;
+        cells.push(...result.cells);
+        confidence = Math.min(confidence, result.confidence);
+    }
+    return { cells, text: cells.join("\n\n"), confidence };
+}
+
+// 拡大・二値化で単語全体が変わることがあるため、追加候補での修正は
+// 位置の合う局所差に限る。短い行の脱落や英数字の変更には別の裏付けを要求する。
+function chooseGridLine(base, alternatives, context = []) {
+    const compact = line => line.text.replace(/\s/g, "");
+    const a = compact(base);
+    const weak = base.confidence <= OCR_UPSCALE_SWAP_MAX_BASE_CONFIDENCE;
+    const sameKana = (x, y) => x && y && /[ぁ-ヿ]/u.test(x)
+        && x !== y && x.localeCompare(y, "ja", { sensitivity: "base" }) === 0;
+    let best = base;
+    for (const candidate of alternatives) {
+        if (best !== base && candidate.confidence <= best.confidence) continue;
+        let b = compact(candidate);
+        if (a.length < 3 || b.length < 3 || a === b) continue;
+        const closing = b.endsWith(")") && !a.endsWith(")") && a.lastIndexOf("(") > a.lastIndexOf(")");
+        if (closing) b = b.slice(0, -1);
+        const gain = candidate.confidence >= base.confidence + OCR_CONSENSUS_CONFIDENCE_MARGIN;
+        const reliable = candidate.confidence >= OCR_FUSION_MIN_CONFIDENCE;
+        const confirmed = alternatives.some(l => l !== candidate && compact(l) === compact(candidate));
+        let i = 0;
+        while (i < a.length && a[i] === b[i]) i++;
+        if (a === b) {
+            if (closing && reliable) best = candidate;
+            continue;
+        }
+        if (a.length === b.length && a.slice(i + 1) === b.slice(i + 1)) {
+            if (gain || (reliable && (confirmed && candidate.confidence >= base.confidence
+                || closing && sameKana(a[i], b[i])))) best = candidate;
+        }
+        // 長音が横棒の多い仮名の前後に余分に分離した場合。
+        if (reliable && candidate.confidence >= base.confidence && /ー[ァ-ヺ]ー/u.test(a)
+            && a.replace(/ー/g, "") === b.replace(/ー/g, "") && a.length === b.length + 2
+            && alternatives.some(l => compact(l).length === a.length - 1
+                && compact(l).replace(/ー/g, "") === b.replace(/ー/g, ""))) best = candidate;
+        // 同じ表の独立した高確信行に複数回出る連続字形と、異なる画像での
+        // 再認識が一致した場合に限り、隣接する漢字2字の取り違えを許す。
+        if (a.length === b.length && a.slice(i + 2) === b.slice(i + 2)
+            && /^\p{Script=Han}{2}$/u.test(b.slice(i, i + 2)) && candidate.confidence >= OCR_CONFIDENCE_ACCEPT) {
+            const phrase = b.slice(i, i + 3);
+            // 表内の頻出語だけでは異なる語を区別できない。文字位置と字ごとの
+            // 確信度を照合でき、少なくとも一字で改善した場合に限る。
+            const evidence = line => {
+                const symbols = line.words?.flatMap(w => w.symbols ?? []).filter(s => s.text?.trim()) ?? [];
+                if (symbols.map(s => s.text).join("") !== compact(line)) return [];
+                return symbols.slice(i, i + 2).map(s => s.confidence);
+            };
+            const before = evidence(base);
+            const supported = line => {
+                const scores = evidence(line);
+                return scores.length === 2 && scores.every(score => score >= OCR_FUSION_MIN_CONFIDENCE)
+                    && scores.some((score, j) => score >= before[j] + OCR_CONSENSUS_CONFIDENCE_MARGIN);
+            };
+            if (phrase.length === 3 && supported(candidate)
+                && alternatives.some(l => l !== candidate && compact(l).slice(i, i + 3) === phrase && supported(l))
+                && context.filter(l => l.confidence >= OCR_FUSION_MIN_CONFIDENCE && compact(l).includes(phrase)).length >= 2
+                && !context.some(l => l !== base && compact(l).includes(a.slice(i, i + 3)))) best = candidate;
+        }
+        if (!gain) continue;
+        if (a.length === b.length + 1 && a.slice(i + 1) === b.slice(i)) {
+            if (sameKana(a[i], b[i]) || (weak && reliable && /[ぁ-ヿ一-龯]/u.test(a[i]) && i > 0 && i < b.length
+                && (confirmed || alternatives.some(l => l !== candidate && compact(l).includes(b.slice(i - 1, i + 2)))))) best = candidate;
+        }
+        if (weak && reliable && a.length === b.length + 1 && b.length >= 8) {
+            let j = i + 1;
+            while (j < b.length && b[j] === a[j]) j++;
+            if (j < b.length - 1 && /^[ぁ-ヿ一-龯]{3}$/u.test(a[i] + b[i] + a[j])
+                && a.slice(j + 1) === b.slice(j)
+                && alternatives.some(l => l !== candidate && compact(l).includes(b.slice(j - 1, j + 2)))) best = candidate;
+        }
+        // 重複した仮名と細い英字の欠けが同居する場合。ハイフンより後の
+        // 英字列への1字挿入以外は許さない。
+        if (weak && confirmed && sameKana(a[i], b[i]) && a[i + 1] === b[i]) {
+            const single = a.slice(0, i) + a.slice(i + 1);
+            const mark = single.lastIndexOf("-");
+            if (mark > i && /^[A-Za-z]+$/.test(single.slice(mark + 1))
+                && b.slice(0, mark + 1) === single.slice(0, mark + 1)
+                && /^[A-Za-z]+$/.test(b.slice(mark + 1)) && b.length === a.length
+                && [...b].some((_, j) => j > mark && b.slice(0, j) + b.slice(j + 1) === single)) best = candidate;
+        }
+        if (b.length === a.length + 1 && sameKana(b[i], a[i]) && b.slice(i + 1) === a.slice(i)) {
+            const single = b.slice(0, i + 1) + b.slice(i + 2);
+            const peer = alternatives.find(l => compact(l) === single);
+            if (peer) best = { ...peer, text: peer.text.trim() + (closing ? ")" : "") };
+        }
+    }
+    return best;
+}
+
+// 比較記号は日本語モデルで仮名や > に分かれる。独立した先頭字形の
+// 山形と下線がともに見える場合だけ補う。数字自体は認識結果を維持する。
+function gridComparator(mask, width, height) {
+    const used = x => {
+        for (let y = 0; y < height; y++) if (mask[y * width + x]) return true;
+        return false;
+    };
+    let first = 0;
+    while (first < width && !used(first)) first++;
+    let end = first;
+    while (end < width && used(end)) end++;
+    const w = end - first;
+    if (w < 5 || w > height || end >= width || !mask.some((v, i) => v && i % width > end)) return "";
+    const centers = [];
+    for (let y = 0; y < height; y++) {
+        const row = mask.subarray(y * width + first, y * width + end);
+        const l = row.indexOf(1), r = row.lastIndexOf(1);
+        if (l < 0) continue;
+        // 下線は左右に分かれた点ではなく、連続した線であること。
+        if (r - l + 1 >= w * 0.8 && !row.subarray(l, r + 1).includes(0)) {
+            if (centers.length < 6) return "";
+            const mid = centers.slice(Math.floor(centers.length / 3), Math.ceil(2 * centers.length / 3));
+            const start = centers[0], last = centers.at(-1);
+            if (Math.abs(start - last) > w / 3) return "";
+            if (Math.max(start, last) < w / 3 && Math.max(...mid) >= w * 2 / 3) return "≥";
+            if (Math.min(start, last) >= w * 2 / 3 && Math.min(...mid) < w / 3) return "≤";
+            return "";
+        }
+        centers.push((l + r + 1) / 2);
+    }
+    return "";
+}
+
+// 縮小画像から整数に丸めて戻すと、濁点や比較記号の端が1画素欠ける。
+// 隣の行を取り込まないよう、元画像の近傍に1行しかない場合に限定する。
+function gridInkBounds(gray, strip, background = 255) {
+    const x = Math.max(0, Math.round(strip.x) - 2), y = Math.max(0, Math.round(strip.y) - 2);
+    const w = Math.min(gray.width - x, Math.round(strip.w) + 4);
+    const h = Math.min(gray.height - y, Math.round(strip.h) + 4);
+    const data = gray.getContext("2d").getImageData(x, y, w, h).data;
+    const mask = new Uint8Array(w * h);
+    for (let i = 0; i < mask.length; i++) mask[i] = data[i * 4] < background - OCR_INPUT_INK_CONTRAST;
+    const bands = gridTextBands(mask, w, 0, 0, w, h);
+    if (bands.length !== 1) return strip;
+    const b = bands[0];
+    return { x: x + b.x0, y: y + b.y0, w: b.x1 - b.x0, h: b.y1 - b.y0 };
+}
+
+function gridNumericLabel(gray, strip, text) {
+    const m = text.replace(/\s/g, "").match(/^[ぁ-ん<>≤≥]{1,2}(\d+(?:\.\d+)?)$/u);
+    if (!m || !Number.isInteger(strip.x) || !gray.getContext) return text;
+    const { x, y, w, h } = gridInkBounds(gray, strip);
+    const pixels = gray.getContext("2d").getImageData(x, y, w, h).data;
+    const mask = new Uint8Array(w * h);
+    for (let i = 0; i < mask.length; i++) mask[i] = pixels[4 * i] < 170;
+    const op = gridComparator(mask, w, h);
+    return op ? op + m[1] : text;
+}
+
+function gridRetryModes(line, wrap, scaled = false, weakNext = false) {
+    const text = line.text.replace(/\s/g, "");
+    if (text.length < 3) return [];
+    const weak = line.confidence <= OCR_UPSCALE_SWAP_MAX_BASE_CONFIDENCE;
+    const open = text.lastIndexOf("(") > text.lastIndexOf(")");
+    if (wrap && open) return scaled ? ["binary", "continuation", "enlarge", "original"] : ["binary", "continuation"];
+    if (scaled && weakNext && /\p{Script=Han}/u.test(text)) return ["compact", "compressed"];
+    if (scaled && /ー[ァ-ヺ]ー/u.test(text)) return ["narrow", "dense"];
+    if (line.confidence >= OCR_FUSION_MIN_CONFIDENCE) return [];
+    if (weak && /^\p{Script=Han}+$/u.test(text)) return ["broad", "enlarge", "thick"];
+    if (weak && /^\d+\p{Script=Han}+$/u.test(text)) return ["narrow", "dense"];
+    if (wrap) return scaled ? ["binary", "continuation", "dense", "fine", "narrow", "compact", "original"] : ["binary", "enlarge"];
+    if (scaled && !weak) return [];
+    if (!weak && !line.words?.some(w => w.symbols?.some(s => s.confidence <= OCR_UPSCALE_SWAP_MAX_BASE_CONFIDENCE))) return [];
+    if (/[ァ-ヺ]{2}.*[A-Za-z]/u.test(text)) return scaled ? ["binary", "standard"] : ["binary"];
+    return scaled ? ["narrow", "dense", "tall", "compressed"] : ["enlarge", "binary"];
+}
+
+// 小さい混植ラベルでは漢字と細い英字を同時に誤ることがある。
+// 異なる3画像の全文が一致しても、字数の変化や無関係な字の置き換えは認めない。
+function chooseMixedGridLabel(base, candidates) {
+    if (base.confidence >= 60 || candidates.length !== 3) return base;
+    const best = candidates.reduce((a, b) => a.confidence > b.confidence ? a : b);
+    const a = base.text.replace(/\s/g, ""), b = best.text.replace(/\s/g, "");
+    if (best.confidence < 70 || a.length !== b.length
+        || candidates.some(c => c.text.replace(/\s/g, "") !== b)) return base;
+    let han = 0, latin = 0;
+    for (let i = 0; i < a.length; i++) {
+        if (a[i] === b[i]) continue;
+        if (/^\p{Script=Han}{2}$/u.test(a[i] + b[i])) han++;
+        else if (/^(?:0[Oo]|[1|][Il])$/.test(a[i] + b[i])) latin++;
+        else return base;
+    }
+    return han <= 1 && latin <= 1 ? best : base;
+}
+
+async function refineGridLines(gray, original, strips, lines, worker, budget, scaled, singleRow) {
+    if (budget && (!budget.remaining || Date.now() >= budget.deadline)) return;
+    const background = scaled ? measureOcrInkPolarity(readOcrCanvasPixels(gray)).mean : 255;
+    const variants = [];
+    const mixedLabels = new Set();
+    let width = 0, height = 16;
+    for (const [index, s] of strips.entries()) {
+        const wrap = strips[index - 1]?.cell === s.cell;
+        const weakNext = strips[index + 1]?.cell === s.cell && lines[index + 1].confidence < OCR_CONFIDENCE_ACCEPT;
+        const line = lines[index];
+        const mixed = singleRow && s.h < 14 && line.confidence < 60
+            && /\p{Script=Han}/u.test(line.text) && /[A-Za-z]/.test(line.text);
+        if (mixed) mixedLabels.add(index);
+        const modes = mixed ? ["mixed", "mixedPadded", "mixedSmall"] : gridRetryModes(line, wrap, scaled, weakNext);
+        if (!modes.length) continue;
+        const ink = scaled ? gridInkBounds(gray, s, background) : s;
+        // 縮小表での倍率・縦横比比較は docs/OCR-ACCURACY.md を参照。
+        const shapes = {
+            mixedSmall: [3, 1.1, 180], mixed: [4, 1.1, 180], mixedPadded: [4, 1.1, 190],
+            enlarge: [2.25, 1], binary: [1.5, 1, 170], continuation: [2, 1, 170],
+            compact: [1.75, 0.75], narrow: [1.75, 0.9], dense: [2.25, 0.85, 170],
+            broad: [2, 1.2, 200], thick: [2, 1.1, 140], fine: [2.25, 0.9, 170],
+            compressed: [3, 0.75, 170], tall: [3, 0.9], standard: [1.75, 1, 170], original: [2, 1, 170]
+        };
+        for (const mode of modes) {
+            const [scale, ratio, cutoff] = shapes[mode];
+            const copy = mode === "binary" && !wrap;
+            const padded = mode === "mixedPadded" || mode === "mixedSmall" || mode === "broad" || mode === "thick";
+            const src = padded ? { x: ink.x - 1, y: ink.y - 1, w: ink.w + 2, h: ink.h + 2 }
+                : mode === "original" ? s : ink;
+            const dw = copy ? s.dw : Math.round(src.w * scale * ratio);
+            const dh = copy ? s.dh : Math.round(src.h * scale);
+            const next = Math.max(width, dw + 32);
+            if (next > 8192 || height + dh + 16 > 8192 || next * (height + dh + 16) > 2_000_000) continue;
+            variants.push({ index, src, cutoff, copy, top: height, dw, dh });
+            width = next;
+            height += dh + 16;
+        }
+    }
+    if (!variants.length) return;
+    const { canvas, ctx } = createSmoothOcrCanvas(width, height);
+    ctx.fillStyle = "white";
+    ctx.fillRect(0, 0, width, height);
+    for (const { index, src, copy, top, dw, dh, cutoff } of variants) {
+        if (copy) ctx.drawImage(original, 16, strips[index].top, dw, dh, 16, top, dw, dh);
+        else ctx.drawImage(gray, src.x, src.y, src.w, src.h, 16, top, dw, dh);
+        if (!cutoff) continue;
+        const image = ctx.getImageData(16, top, dw, dh), d = image.data;
+        for (let i = 0; i < d.length; i += 4) d[i] = d[i + 1] = d[i + 2] = d[i] < cutoff ? 0 : 255;
+        ctx.putImageData(image, 16, top);
+    }
+    if (budget) budget.remaining--;
+    // 追加候補の認識だけが失敗しても、照合済みの一次結果は失わない。
+    const retry = await worker.recognize(canvas, {}, { text: true, blocks: true }).catch(() => null);
+    if (!retry) return;
+    const { data } = retry;
+    const groups = new Map();
+    const seen = new Set();
+    const ambiguous = new Set();
+    forEachOcrLine(data.blocks, line => {
+        if (!line.bbox || !line.text?.trim()) return;
+        const v = variants.find(v => line.bbox.y0 >= v.top && line.bbox.y1 <= v.top + v.dh);
+        if (!v) return;
+        if (mixedLabels.has(v.index)) {
+            if (seen.has(v)) ambiguous.add(v.index);
+            seen.add(v);
+        }
+        if (!groups.has(v.index)) groups.set(v.index, []);
+        groups.get(v.index).push(line);
+    });
+    const context = lines.slice();
+    for (const [i, candidates] of groups) {
+        if (ambiguous.has(i)) continue;
+        lines[i] = mixedLabels.has(i) ? chooseMixedGridLabel(lines[i], candidates)
+            : chooseGridLine(lines[i], candidates, context);
+    }
+}
+
+async function recognizeGridBatch(boxes, gray, worker, budget, background,
+    { headerGrid = false, probe, wide = false, scaled = false, singleRow = false } = {}) {
     // セルごとの認識では、ブラウザーで小さな見出しにも各1秒以上を要した。
     // 行間を確保した一枚の画像で認識し、座標で各行を元のセルに戻す。
     const strips = [];
+    // 実測の幅1334pxでは1.5倍。1067pxの縮小表示でも同程度の字高にそろえる。
+    let scale = 1.5;
+    if (headerGrid) {
+        // 部分選択の幅は字の大きさを表さない。行高中央値16pxの実測で、
+        // 2倍だと行名が崩れた。小さい文字の拡大は残し、中央値28pxで頭打ちにする。
+        const heights = boxes.flatMap(box => box.bands.map(b => b.y1 - b.y0)).sort((a, b) => a - b);
+        // 単一行の字高中央値12pxでは2倍で仮名が重複し、閉じ括弧も落ちた。
+        const widthScale = wide ? 2 : 2000 / (probe?.width ?? gray.width);
+        scale = Math.max(1.5, Math.min(singleRow ? 2.25 : 2, widthScale, 28 / heights[Math.floor(heights.length / 2)]));
+    }
     const gap = 16;
     let width = 0, height = gap;
-    for (const [cell, box] of grid.boxes.entries()) {
+    for (const [cell, box] of boxes.entries()) {
         for (const band of box.bands) {
             const w = band.x1 - band.x0, h = band.y1 - band.y0;
-            if (h < 6 || strips.length >= 64) return null;
-            const dw = Math.round(w * 1.5), dh = Math.round(h * 1.5);
-            strips.push({ cell, x: band.x0, y: band.y0, w, h, dw, dh, top: height });
+            if (h < 6 || strips.length >= (headerGrid ? 96 : 64)) return null;
+            const dw = Math.round(w * scale), dh = Math.round(h * scale);
+            const rx = probe ? gray.width / probe.width : 1;
+            const ry = probe ? gray.height / probe.height : 1;
+            strips.push({ cell, x: band.x0 * rx, y: band.y0 * ry, w: w * rx, h: h * ry, dw, dh, top: height });
             width = Math.max(width, dw + gap * 2);
             height += dh + gap;
         }
@@ -1303,7 +1624,7 @@ async function recognizeOcrGrid(grid, gray, worker, budget) {
     if (width * height > 2_000_000 || height > 8192 || width > 8192) return null;
     if (budget && (!budget.remaining || Date.now() >= budget.deadline)) return null;
     const { canvas, ctx } = createSmoothOcrCanvas(width, height);
-    ctx.fillStyle = grid.background ? "white" : "black";
+    ctx.fillStyle = background ? "white" : "black";
     ctx.fillRect(0, 0, width, height);
     for (const strip of strips) {
         const { x, y, w, h, dw, dh, top } = strip;
@@ -1314,18 +1635,29 @@ async function recognizeOcrGrid(grid, gray, worker, budget) {
     const lines = [];
     forEachOcrLine(data.blocks, line => lines.push(line));
     if (lines.length !== strips.length || !(data.confidence >= 70)) return null;
-    const cells = grid.boxes.map(() => []);
+    // 縦線が見出しだけの表で、位置の合う78行のうち短い記号等に確信度0があった。
+    // 1行で表全体を混線した全文認識へ戻さず、各画像で半数以上の行に従来の
+    // 確信度を要求する。全行の座標照合と全体の確信度は共通。
+    if (headerGrid && lines.filter(line => line.confidence >= 60).length < lines.length / 2) return null;
+    const cells = boxes.map(() => []);
     for (const [i, strip] of strips.entries()) {
         const line = lines[i];
-        if (!line.bbox || !line.text?.trim() || !(line.confidence >= 60)) return null;
+        if (!line.bbox || !line.text?.trim() || (!headerGrid && !(line.confidence >= 60))) return null;
         const center = (line.bbox.y0 + line.bbox.y1) / 2;
         if (!(center >= strip.top && center < strip.top + strip.dh)) return null;
-        cells[strip.cell].push(line.text.trim());
+    }
+    // 少数の表題だけで本文の再認識の予算を消費しない。
+    if (headerGrid && boxes.length >= 3) await refineGridLines(gray, canvas, strips, lines, worker, budget, scaled, singleRow);
+    for (const [i, strip] of strips.entries()) {
+        const text = lines[i].text.trim();
+        cells[strip.cell].push(headerGrid ? gridNumericLabel(gray, strip, text) : text);
     }
     const texts = cells.map(lines => lines.join("\n"));
     return { text: texts.join("\n\n"), cells: texts, confidence: data.confidence };
 }
 
 function gridSpeechText(cells) {
-    return cells.map(cell => cleanForSpeech(normalizeOcrText(cell, true))).join("\n");
+    // 単独の数値条件に限る。比較式の右辺や単位付きの断片は並べ替えない。
+    return cells.map(cell => cleanForSpeech(normalizeOcrText(cell, true))
+        .replace(/^([≥≤])\s*(\d+(?:\.\d+)?)$/u, (_, op, n) => n + (op === "≥" ? "以上" : "以下"))).join("\n");
 }

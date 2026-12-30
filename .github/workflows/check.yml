@@ -35,8 +35,11 @@ jobs:
             echo "OK  $f"
           done
 
+      - name: DOM計測用のブラウザー操作ライブラリを準備
+        run: npm install --prefix "$RUNNER_TEMP/dom-perf" --no-save --package-lock=false --ignore-scripts --no-audit --no-fund playwright-core@1.62.1
+
       - name: 読み上げ精度と負荷制御の回帰検査
-        run: node tools/test-reading-performance.mjs
+        run: NODE_PATH="$RUNNER_TEMP/dom-perf/node_modules" node tools/test-reading-performance.mjs
 
       - name: OCR画像証拠の多数一致融合検査
         run: node tests/ocr-consensus-fusion.test.js
@@ -124,6 +127,9 @@ jobs:
 
       - name: OCR表のセル順と読み上げ境界の回帰検査
         run: node tests/ocr-grid.test.js
+
+      - name: 見出しだけに縦罫線のある表の読み上げ境界
+        run: node tests/ocr-header-grid.test.js
 
       - name: 短い縦書き列での仮名の脱落と誤挿入の防止
         run: node tests/ocr-vertical-omission.test.js

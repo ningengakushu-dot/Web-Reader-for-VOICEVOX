@@ -65,17 +65,74 @@ const grid = '<svg xmlns="http://www.w3.org/2000/svg" width="520" height="180">'
     + '<text x="24" y="99">市役所の</text><text x="24" y="137">正面玄関</text>'
     + '<text x="255" y="119">午前九時</text></g></svg>';
 const gridCells = ["集合場所", "開始時間", "市役所の正面玄関", "午前九時"];
+const singleRow = '<svg xmlns="http://www.w3.org/2000/svg" width="530" height="58">'
+    + '<rect width="530" height="58" fill="white"/>'
+    + '<g font-family="Meiryo" font-size="18">'
+    + '<text x="12" y="36">集合場所</text>'
+    + '<text x="170" y="24">市役所の</text><text x="170" y="48">正面玄関</text>'
+    + '<text x="380" y="36">午前九時</text></g></svg>';
+const rowCells = ["集合場所", "市役所の正面玄関", "午前九時"];
 const gridWithBody = [bodyBefore, ...gridCells, bodyAfter];
 const vertical = '<svg xmlns="http://www.w3.org/2000/svg" width="150" height="430">'
     + '<rect width="150" height="430" fill="white"/>'
     + '<g font-family="Yu Mincho" font-size="29" fill="#111" writing-mode="vertical-rl">'
     + '<text x="105" y="20">今日は朝から晴れです。</text><text x="48" y="20">明日も良い天気です。</text></g></svg>';
+function processDiagram(edges) {
+    const labels = ["書類確認", "申請受付", "本人確認", "書類保管", "処理完了", "結果通知"];
+    const point = i => [95 + (i % 3) * 260, i < 3 ? 55 : 235];
+    const frames = labels.map((label, i) => {
+        const [x, y] = point(i);
+        return `<rect x="${x - 80}" y="${y - 40}" width="160" height="80" fill="none" stroke="black" stroke-width="2"/>`
+            + `<text x="${x}" y="${y + 9}" text-anchor="middle">${label}</text>`;
+    });
+    for (const [a, b] of edges) {
+        const [x, y] = point(a), [u, v] = point(b);
+        const angle = Math.atan2(v - y, u - x) * 180 / Math.PI, start = y === v ? 86 : 46;
+        frames.push(`<path transform="translate(${x} ${y}) rotate(${angle})" d="M${start} 0h88l-16 -10m16 10l-16 10"`
+            + ' stroke="black" fill="none" stroke-width="3"/>');
+    }
+    return frames.join("");
+}
+const forkEdges = [[1, 0], [1, 2], [0, 3], [2, 5], [3, 4], [5, 4]];
+const snakeEdges = [[2, 1], [1, 0], [0, 3], [3, 4], [4, 5]];
+
+const figures = {
+    fork: processDiagram(forkEdges),
+    reverse: processDiagram(forkEdges.map(([a, b]) => [b, a])),
+    snake: processDiagram(snakeEdges),
+    graph: '<rect x="36" y="85" width="95" height="55" fill="#5085bf"/><rect x="325" y="20" width="95" height="120" fill="#5085bf"/><path d="M8 140H490" stroke="black"/><text x="30" y="174">前年度</text><text x="320" y="174">今年度</text>',
+    flow: '<rect x="9" y="9" width="200" height="166" fill="none" stroke="#333"/><rect x="300" y="9" width="190" height="166" fill="none" stroke="#333"/><path d="M215 90H290l-16 -10m16 10l-16 10" stroke="black" fill="none" stroke-width="3"/><text x="46" y="87">申請書を</text><text x="46" y="119">記入する</text><text x="353" y="103">提出する</text>',
+    ui: '<rect width="500" height="48" fill="#e0e8ff"/><text x="18" y="32">通知設定</text><text x="18" y="104">新着情報を</text><text x="18" y="136">通知する</text><text x="350" y="120">有効</text>'
+};
 const cases = [
+    { name: "wrapped then centered", grid: "row", rect: [150, 0, 530, 58], queries: rowCells.slice(1) },
+    { name: "centered then wrapped", grid: "row", rect: [0, 0, 310, 58], queries: rowCells.slice(0, 2) },
+    { name: "bar chart", grid: "graph", rect: [0, 0, 500, 190], queries: ["前年度", "今年度"] },
+    { name: "axis labels", grid: "graph", rect: [10, 144, 480, 186], queries: ["前年度", "今年度"] },
+    { name: "branch and join", grid: "fork", rect: [0, 0, 710, 290],
+        queries: ["申請受付", "書類確認", "本人確認", "書類保管", "結果通知", "処理完了"] },
+    { name: "fork only", grid: "fork", rect: [0, 0, 710, 110], queries: ["申請受付", "書類確認", "本人確認"] },
+    { name: "reverse flow", grid: "reverse", rect: [0, 0, 710, 290],
+        queries: ["処理完了", "書類保管", "結果通知", "書類確認", "本人確認", "申請受付"] },
+    { name: "snake", grid: "snake", rect: [0, 0, 710, 290],
+        queries: ["本人確認", "申請受付", "書類確認", "書類保管", "処理完了", "結果通知"] },
+    { name: "flow", grid: "flow", rect: [0, 0, 500, 190], queries: ["申請書を記入する", "提出する"] },
+    { name: "one step", grid: "flow", rect: [19, 52, 198, 139], queries: ["申請書を記入する"] },
+    { name: "settings", grid: "ui", rect: [0, 0, 500, 190], queries: ["通知設定", "新着情報を通知する", "有効"] },
+    { name: "settings value", grid: "ui", rect: [6, 65, 466, 158], queries: ["新着情報を通知する", "有効"] },
+    { name: "single row with wrapped cell", grid: "row", rect: [0, 0, 530, 58],
+        text: rowCells.join("\n"), queries: rowCells },
     { name: "short vertical columns", vertical: true, rect: [0, 0, 150, 430],
         text: "今日は朝から晴れです。明日も良い天気です。", queries: ["今日は朝から晴れです。", "明日も良い天気です。"] },
     { name: "multiline grid", grid: true, rect: [0, 0, 520, 180],
         text: gridCells.join("\n"), queries: gridCells },
     { name: "grid between paragraphs", grid: true, mixed: true, rect: [0, 0, 800, 710],
+        text: gridWithBody.join("\n"), queries: gridWithBody },
+    { name: "open left grid", grid: "left", rect: [0, 0, 520, 180],
+        text: gridCells.join("\n"), queries: gridCells },
+    { name: "open right grid", grid: "right", rect: [0, 0, 520, 180],
+        text: gridCells.join("\n"), queries: gridCells },
+    { name: "open grid between paragraphs", grid: "left", mixed: true, rect: [0, 0, 800, 710],
         text: gridWithBody.join("\n"), queries: gridWithBody },
     { name: "panel with margins", rect: [11, 65, 890, 370], text: headings },
     { name: "tight panel at 118%", rect: [29, 74, 875, 359], scale: 1.18, text: headings },
@@ -127,7 +184,18 @@ const server = createServer(async (req, res) => {
             return res.end(Buffer.from(await response.arrayBuffer()));
         }
         if (url.pathname === "/vertical.svg") return res.writeHead(200, { "Content-Type": "image/svg+xml" }).end(vertical);
-        if (url.pathname === "/grid.svg") return res.writeHead(200, { "Content-Type": "image/svg+xml" }).end(grid);
+        if (url.pathname === "/grid.svg") {
+            const open = url.searchParams.get("open");
+            const size = ["fork", "reverse", "snake"].includes(open)
+                ? 'width="710" height="290"' : 'width="500" height="190"';
+            const svg = Object.hasOwn(figures, open)
+                ? '<svg xmlns="http://www.w3.org/2000/svg" ' + size + '>'
+                    + '<rect ' + size + ' fill="white"/><g font-family="Meiryo" font-size="24">'
+                    + figures[open] + '</g></svg>'
+                : open === "row" ? singleRow : open === "left" ? grid.replace("H10Z", "H10")
+                : open === "right" ? grid.replace("M10 10H510V170H10Z", "M510 10H10V170H510") : grid;
+            return res.writeHead(200, { "Content-Type": "image/svg+xml" }).end(svg);
+        }
         if (url.pathname === "/inset.svg") return res.writeHead(200, { "Content-Type": "image/svg+xml" }).end(inset);
         if (url.pathname === "/outer" || url.pathname === "/inner") {
             const src = url.pathname === "/outer" ? "/inner" : "/lesson";
@@ -144,7 +212,7 @@ const server = createServer(async (req, res) => {
                 .end('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180">'
                     + '<path d="M10 140L180 30H230L310 140Z" fill="#568"/></svg>');
         }
-        const diagram = url.searchParams.has("grid") ? "/grid.svg"
+        const diagram = url.searchParams.has("grid") ? "/grid.svg?open=" + encodeURIComponent(url.searchParams.get("grid"))
             : url.searchParams.has("vertical") ? "/vertical.svg"
             : url.searchParams.has("dialogue") ? "/dialogue.svg" : null;
         if (url.pathname === "/mixed" && diagram) {
@@ -222,10 +290,11 @@ try {
     const readEvent = type => worker.evaluate(type => illustrationTestEvents.find(message => message.type === type), type);
     const page = await browser.newPage();
     for (const sample of cases) {
+        sample.text ??= sample.queries?.join("\n");
         const scale = sample.scale ?? 1;
         const url = new URL(sample.nested ? "/outer" : sample.mixed ? "/mixed" : "/fixture", "http://127.0.0.1:" + port);
         url.searchParams.set("scale", scale);
-        if (sample.grid) url.searchParams.set("grid", "1");
+        if (sample.grid) url.searchParams.set("grid", sample.grid);
         if (sample.vertical) url.searchParams.set("vertical", "1");
         if (sample.dialogue) url.searchParams.set("dialogue", "1");
         await page.goto(url.href);

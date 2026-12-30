@@ -1167,19 +1167,453 @@ function eraseOcrIllustrationOutlines(canvas, mask, background) {
     return out;
 }
 
+function gridTextBands(mask, width, x0, y0, x1, y1) {
+    const bands = [];
+    for (let y = y0; y < y1; y++) {
+        let count = 0, first = x1, last = x0;
+        for (let x = x0; x < x1; x++) {
+            if (!mask[y * width + x]) continue;
+            first = Math.min(first, x);
+            last = Math.max(last, x);
+            count++;
+        }
+        if (count < 2) continue;
+        const band = bands.at(-1);
+        if (!band || y > band.y1 + 1) {
+            bands.push({ y0: y, y1: y + 1, x0: first, x1: last + 1 });
+        } else {
+            band.y1 = y + 1;
+            band.x0 = Math.min(band.x0, first);
+            band.x1 = Math.max(band.x1, last + 1);
+        }
+    }
+    return bands;
+}
+
+// 見出しを含まない場合は、横線を除いた全行を貫く空白を使う。
+// 文字間の空白を列と誤認しないよう、列最小幅以上の空白と各列の左揃えを要求する。
+function findGridBody(mask, width, height, rows) {
+    if (rows.length < 4) return null;
+    const occupied = new Uint8Array(width);
+    const ranges = [];
+    let top = 0;
+    for (const row of [...rows, { lo: height }]) {
+        if (row.lo - top >= 16) {
+            ranges.push([top, row.lo]);
+            for (let y = top; y < row.lo; y++) {
+                for (let x = 0; x < width; x++) occupied[x] |= mask[y * width + x];
+            }
+        } else if (mask.subarray(top * width, row.lo * width).includes(1)) return null;
+        top = row.hi;
+    }
+    if (ranges.length < 4) return null;
+    const cols = [0];
+    for (let x = 0; x < width;) {
+        if (occupied[x]) { x++; continue; }
+        const left = x;
+        while (x < width && !occupied[x]) x++;
+        if (left && x < width && x - left >= 24) cols.push(Math.floor((left + x) / 2));
+    }
+    if (cols.length < 3 || cols.length > 12) return null;
+    cols.push(width);
+    const boxes = [];
+    for (const [y0, y1] of ranges) {
+        for (let i = 1; i < cols.length; i++) {
+            const bands = gridTextBands(mask, width, cols[i - 1], y0, cols[i], y1);
+            if (!bands.length || bands.some(b => b.y1 - b.y0 < 6)) return null;
+            const first = boxes[i - 1]?.bands[0];
+            if (first && Math.abs(first.x0 - bands[0].x0) > 3) return null;
+            boxes.push({ bands });
+        }
+    }
+    if (!boxes.some(b => b.bands.length > 1)) return null;
+    return { boxes, background: 255, titleCount: 0, headerGrid: true };
+}
+
+// 見出しにだけ縦罫線のある表。列を延長できるのは、薄い横線で
+// 行を特定でき、全行で同じ位置に列間の空白がある場合に限る。
+function findHeaderGrid(pixels, mask, width, height) {
+    if (width < 200 || height < 60) return null;
+    // 縮小表示で縦線の濃さが白地から30階調まで低下した。
+    // 文字のインク判定には使わず、揃った縦線だけを探す。
+    const lines = new Uint8Array(mask.length);
+    for (let i = 0; i < mask.length; i++) {
+        lines[i] = pixels[4 * i + 3] === 255 && pixels[4 * i + 1] < 231 ? 1 : 0;
+    }
+    const groups = [];
+    forEachOcrInkRun(lines, width, height, false, (start, end, x) => {
+        if (end - start < 24 || start > height / 3 || end > height / 2) return;
+        let group = groups.find(g => Math.abs(g.start - start) <= 2 && Math.abs(g.end - end) <= 2);
+        if (!group) {
+            if (groups.length >= 64) return;
+            group = { start, end, cols: [] };
+            groups.push(group);
+        }
+        if (!group.cols.length || x - group.cols.at(-1) > 3) group.cols.push(x);
+    });
+    const header = groups.find(({ cols }) => cols.length >= 4 && cols.length <= 13
+        && cols.at(-1) - cols[0] >= width * 0.85)
+        ?? groups.find(g => g.cols.length >= 2 && g.cols.length <= 13);
+    const { start, end } = header ?? { start: 0, end: 3 };
+    // 表の一部分では外枠が選択に入らない。両側の文字を含める仮の列は
+    // 見出しと本文の双方に文字があり、内部の縦線と列間の空白が一致するときだけ使う。
+    const cols = header ? header.cols.slice() : [0, width];
+    const hasLabel = (x0, x1) => x1 - x0 >= 24 && gridTextBands(mask, width, x0, start, x1, end)
+        .some(b => b.y1 - b.y0 >= 6);
+    if (header && hasLabel(0, cols[0] - 2)) cols.unshift(0);
+    if (header && hasLabel(cols.at(-1) + 3, width)) cols.push(width);
+    if (header && (cols.length < 4 || cols.length > 13 || cols.at(-1) - cols[0] < width * 0.85)) return null;
+    const clipped = header && cols.length !== header.cols.length;
+    const left = cols[0], right = cols.at(-1);
+    // 横罫線は背景との差が10階調しかない箇所がある。上下の背景と
+    // 比べ、見出しの幅の9割以上で暗くなる行だけを使う。
+    const rows = [];
+    const offset = 3 * width * 4;
+    for (let y = end; y < height - 1; y++) {
+        // 選択下端から3px以内の罫線には、残っている背景だけを使う。
+        const below = Math.min(offset, (height - 1 - y) * width * 4);
+        let count = 0;
+        for (let x = left; x < right; x++) {
+            const i = 4 * (y * width + x) + 1;
+            const darker = pixels[i] + 6;
+            if (darker < pixels[i - offset] && darker < pixels[i + below]) count++;
+            else if (count + right - x - 1 < (right - left) * 0.9) break;
+        }
+        if (count < (right - left) * 0.9) continue;
+        if (rows.length && y <= rows.at(-1).hi + 1) rows.at(-1).hi = y + 1;
+        else rows.push({ lo: y, hi: y + 1 });
+    }
+    if (!rows.length || rows.length > 12) return null;
+    if (!header) return findGridBody(mask, width, height, rows);
+    if (rows[0].lo - end > 16) return null;
+    const partial = clipped || rows.length < 4;
+    // 表の左右に別の文章があると、列の範囲外の文章を落としてしまう。
+    for (let y = end; y < height; y++) {
+        // 列の途中まで囲むと、確定済みの横罫線だけは列の外へ続く。
+        if (rows.some(row => row.lo <= y && y < row.hi)) continue;
+        const offset = y * width;
+        if (mask.subarray(offset + Math.min(width, right + 4), offset + width).includes(1)) return null;
+        // 選択用の丸印を含む表では、左余白に小さな印が1行につき1つだけある。
+        if (left > end - start + 4 && mask.subarray(offset, offset + left - (end - start)).includes(1)) return null;
+    }
+    const title = gridTextBands(mask, width, 0, 0, width, start - 3);
+    const boxes = title.filter(band => band.y1 - band.y0 >= 6).map(band => ({ bands: [band] }));
+    const titleCount = boxes.length;
+    if (partial && titleCount) return null;
+    for (let r = 0; r <= rows.length; r++) {
+        // 下罫線まで囲んだとき、線の下に文字がなければ次の行はない。
+        // 途中で切れた文字がある場合は表として採用せず、通常の認識に戻す。
+        if (r === rows.length && height - rows.at(-1).hi < 16
+            && !mask.subarray(rows.at(-1).hi * width).includes(1)) break;
+        const y0 = r ? rows[r - 1].hi + 2 : Math.max(0, start - 3);
+        const y1 = (rows[r]?.lo ?? height) - 2;
+        if (y1 - y0 < 16 || y1 - y0 > 3 * (end - start)) return null;
+        const before = boxes.length;
+        for (let i = 1; i < cols.length; i++) {
+            const x = cols[i - 1], next = cols[i];
+            if (next - x < 24) return null;
+            if (r) {
+                for (let y = y0; y < y1; y++) {
+                    if (mask[y * width + x]) return null;
+                }
+            }
+            const bands = gridTextBands(mask, width, x + 3, y0, next - 2, y1)
+                .filter(band => band.y1 - band.y0 >= 6);
+            if (partial && !bands.length && (!r || rows.length < 4)) return null;
+            if (bands.length) boxes.push({ bands });
+        }
+        // 部分選択の端では、短い横棒だけの欄が続いて文字のある欄が2つになる。
+        if (boxes.length - before < (clipped && r && rows.length >= 4 ? 2 : 3)) return null;
+        // 横線が1本抜けると全列で大きな空白を挟む2行が同じセルに入る。
+        if (partial && boxes.slice(before).every(({ bands }) => bands.some((line, i) =>
+            i && line.y0 - bands[i - 1].y1 > line.y1 - line.y0))) return null;
+    }
+    if (partial && boxes.length === titleCount + cols.length - 1) return null;
+    return { boxes, background: 255, titleCount, headerGrid: true };
+}
+
+function findScaledHeaderGrid(canvas) {
+    const { width, height } = canvas;
+    // 大きい表は元寸で検出しても行を並べた認識画像が200万画素を超える。
+    // 検査用の画像だけを既存の認識幅（2000 / 1.5）と走査予算に収める。
+    if (width <= height) return null;
+    const scale = Math.min(2000 / 1.5 / width, Math.sqrt(OCR_ILLUSTRATION_MAX_AREA / (width * height)));
+    if (height * scale < 60) return null;
+    const { canvas: source, ctx } = createSmoothOcrCanvas(Math.floor(width * scale), Math.floor(height * scale), true);
+    ctx.drawImage(canvas, 0, 0, source.width, source.height);
+    const grid = findGridWithinBudget(source);
+    return grid?.headerGrid ? { ...grid, source } : null;
+}
+
+// 同じ高さに並んだ枠の内側だけを読む。枠間は水平な軸と片側の矢尻を
+// 確認できた場合だけ除外し、枝分かれや注釈のある図は通常認識に残す。
+function findLinkedBoxes(mask, width, span) {
+    const { x0, x1, y0, y1 } = span;
+    const top = mask.subarray(y0 * width + x0, y0 * width + x1);
+    if (!top[0] || !top.at(-1) || !top.includes(0)) return null;
+    const boxes = [];
+    let direction;
+    for (let x = x0; x < x1;) {
+        const start = x;
+        while (x < x1 && top[x - x0]) x++;
+        if (x - start < 24 || boxes.length >= 12) return null;
+        for (let i = start; i < x; i++) if (!mask[(y1 - 1) * width + i]) return null;
+        for (let y = y0; y < y1; y++) {
+            if (!mask[y * width + start] || !mask[y * width + x - 1]) return null;
+        }
+        const pad = OCR_RULE_MAX_THICKNESS_PX + 1;
+        const bands = gridTextBands(mask, width, start + pad, y0 + pad, x - pad, y1 - pad);
+        if (!bands.length || bands.some(b => b.y1 - b.y0 < 6 || b.x1 - b.x0 < b.y1 - b.y0)) return null;
+        boxes.push({ bands });
+        if (x === x1) break;
+        const gap = x;
+        while (x < x1 && !top[x - x0]) x++;
+        const [arrow, extra] = gridTextBands(mask, width, gap, y0, x, y1);
+        if (!arrow || extra || arrow.x1 - arrow.x0 < 2 * (arrow.y1 - arrow.y0)) return null;
+        const center = (arrow.y0 + arrow.y1) >> 1;
+        // 線端の結合で矢尻の先が中心から線幅分ずれることがある。
+        let continuous = false;
+        for (let y = Math.max(arrow.y0, center - pad); y < Math.min(arrow.y1, center + pad); y++) {
+            if (!mask.subarray(y * width + arrow.x0, y * width + arrow.x1).includes(0)) continuous = true;
+        }
+        if (!continuous) return null;
+        const mid = (arrow.x0 + arrow.x1) >> 1;
+        const shaft = (a, b) => {
+            const [line, next] = gridTextBands(mask, width, a, y0, b, y1);
+            return !!line && !next && line.y1 - line.y0 <= pad && line.x0 === a && line.x1 === b;
+        };
+        const left = shaft(arrow.x0, mid), right = shaft(mid, arrow.x1);
+        const step = left ? 1 : -1;
+        if (left === right || (direction && direction !== step)) return null;
+        direction = step;
+    }
+    return direction < 0 ? boxes.reverse() : boxes;
+}
+
+// 棒とラベルの対応を必須にする。軸上に数値や別の文字があれば除外しない。
+function matchesSolidBars(mask, width, drawing, columns) {
+    const { x0, x1, y0, y1 } = drawing;
+    let end = y1;
+    while (end > y0 && !mask.subarray((end - 1) * width + x0, (end - 1) * width + x1).includes(0)) end--;
+    const bars = getOcrIllustrationColumns(mask, width, { ...drawing, y1: end }, 1);
+    return bars.length === columns.length && bars.every(({ x0, x1 }, i) => {
+        const label = columns[i], h = label.y1 - label.y0;
+        if (x1 - x0 < h || Math.abs(x0 + x1 - label.x0 - label.x1) > 2 * h) return false;
+        let y = y0;
+        while (y < end && !mask[y * width + x0]) y++;
+        if (end - y < h) return false;
+        for (let j = y0; j < end; j++) {
+            if (mask.subarray(j * width + x0, j * width + x1).includes(j < y ? 1 : 0)) return false;
+        }
+        return true;
+    });
+}
+
+// 部分選択では左右どちらの列も選択外になり得る。列数ではなく、
+// 折返しと隣の単行の縦中央、または離れた短いラベルの配置で判定する。
+function findSingleGridRow(mask, width, height) {
+    if (width <= height) return null;
+    const spans = gridTextBands(mask, width, 0, 0, width, height);
+    // 全幅の細い上下罫線は列間の空白をふさぐ。文字や部分的な線は除外しない。
+    const rule = band => band && band.y1 - band.y0 < 6
+        && !mask.subarray(band.y0 * width, band.y1 * width).includes(0);
+    if (rule(spans[0])) spans.shift();
+    if (rule(spans.at(-1))) spans.pop();
+    if (!spans.length || spans.length > 2) return null;
+    const row = spans.at(-1);
+    const columns = getOcrIllustrationColumns(mask, width, row, 24);
+    const result = boxes => ({ boxes, singleRow: true, background: 255, titleCount: 0, headerGrid: true });
+    if (columns.length === 1 && spans.length === 1) {
+        const linked = findLinkedBoxes(mask, width, row);
+        return linked ? result(linked) : null;
+    }
+    if (columns.length < 2 || columns.length > 12) return null;
+    const boxes = [];
+    const middle = (row.y0 + row.y1) / 2;
+    let wrapped = false, single = false;
+    for (const { x0, x1, y0, y1 } of columns) {
+        const bands = gridTextBands(mask, width, x0, y0, x1, y1);
+        if (!bands.length || bands.length > 2 || bands.some(b => b.y1 - b.y0 < 6)) return null;
+        const [a, b] = bands;
+        // 実測では各列の中心のずれは1px未満。見出しなしの表と同じ3pxの
+        // 許容範囲で、別の行の文字や折返しに見える字下げを拒否する。
+        if (Math.abs((a.y0 + bands.at(-1).y1) / 2 - middle) > 3) return null;
+        if (b) {
+            if (Math.abs(a.x0 - b.x0) > 3 || b.y0 - a.y1 > a.y1 - a.y0) return null;
+            wrapped = true;
+        } else single = true;
+        boxes.push({ bands });
+    }
+    if (!single) return null;
+    // 折返しの証拠がないときは、空白が字高の倍以上ある独立ラベルだけを分ける。
+    const h = row.y1 - row.y0;
+    if (!wrapped && columns.some((c, i) => c.x1 - c.x0 < 2 * h || c.x1 - c.x0 > 12 * h
+        || !mask.subarray(c.y0 * width + c.x0, c.y0 * width + c.x1).includes(0)
+        || (i && c.x0 - columns[i - 1].x1 < 2 * h))) return null;
+    if (spans.length === 2) {
+        const first = spans[0];
+        if (wrapped) {
+            // 見出しの余白は本文と独立している。中心が先頭列に収まり、
+            // 列をまたがない単独の見出しだけを先に読む。
+            if ((first.x0 + first.x1) / 2 < row.x0 || first.x1 > columns[0].x1
+                || getOcrIllustrationColumns(mask, width, first, 24).length !== 1
+                || row.y0 - first.y1 < first.y1 - first.y0) return null;
+            boxes.unshift({ bands: [first] });
+        } else if (!matchesSolidBars(mask, width, first, columns)) return null;
+    }
+    const heights = boxes.flatMap(box => box.bands.map(b => b.y1 - b.y0));
+    if (Math.max(...heights) > Math.min(...heights) * 2) return null;
+    return result(boxes);
+}
+
+// 閉じた枠と直線の矢印からなる図だけを対象にする。外側に注釈がある場合や
+// 線が交差する場合に、文字を捨てたり結線を推測したりしない。
+function findFlowDiagram(mask, width, height) {
+    const first = mask.indexOf(1);
+    if (first < 0 || first % width + 24 > width || mask.subarray(first, first + 24).includes(0)) return null;
+    const remaining = mask.slice();
+    const nodes = [], arrows = [];
+    const pad = OCR_RULE_MAX_THICKNESS_PX + 1;
+    // 矢尻の先が枠に接する場合があるので、連結成分を調べる前に四辺を検証する。
+    for (let i = first; i < mask.length; i++) {
+        if (!remaining[i] || remaining[i - width] || (i % width && remaining[i - 1])) continue;
+        const x0 = i % width, y0 = Math.floor(i / width);
+        let x1 = x0, y1 = y0;
+        while (x1 + 1 < width && remaining[y0 * width + x1 + 1]) x1++;
+        if (x1 - x0 + 1 < 24) continue;
+        while (y1 + 1 < height && remaining[(y1 + 1) * width + x0] && remaining[(y1 + 1) * width + x1]) y1++;
+        if (y1 - y0 + 1 < 2 * pad + 6 || remaining.subarray(y1 * width + x0, y1 * width + x1 + 1).includes(0)) continue;
+        if (nodes.length >= 12) return null;
+        const bands = gridTextBands(mask, width, x0 + pad, y0 + pad, x1 + 1 - pad, y1 + 1 - pad);
+        if (!bands.length || bands.some(b => b.y1 - b.y0 < 6)) return null;
+        nodes.push({ x0, x1, y0, y1, bands, incoming: 0, next: [] });
+        for (let y = y0; y <= y1; y++) remaining.fill(0, y * width + x0, y * width + x1 + 1);
+    }
+    if (nodes.length < 2) return null;
+    const queue = new Int32Array(mask.length);
+    for (let i = first; i < mask.length; i++) {
+        if (!remaining[i]) continue;
+        const y0 = Math.floor(i / width);
+        let x0 = i % width, x1 = x0, y1 = y0;
+        let count = 1;
+        queue[0] = i;
+        remaining[i] = 0;
+        for (let j = 0; j < count; j++) {
+            const x = queue[j] % width, y = Math.floor(queue[j] / width);
+            x0 = Math.min(x0, x);
+            x1 = Math.max(x1, x);
+            y1 = Math.max(y1, y);
+            for (let r = Math.max(0, y - 1); r <= Math.min(height - 1, y + 1); r++) {
+                for (let c = Math.max(0, x - 1); c <= Math.min(width - 1, x + 1); c++) {
+                    const k = r * width + c;
+                    if (!remaining[k]) continue;
+                    queue[count++] = k;
+                    remaining[k] = 0;
+                }
+            }
+        }
+        const w = x1 - x0 + 1, h = y1 - y0 + 1;
+        if (arrows.length >= 24) return null;
+        const vertical = h > w;
+        const length = Math.max(w, h), span = Math.min(w, h);
+        // 軸が数画素だけ残ると縦横比は逆転する。選択端と枠の中心で方向を決める。
+        if (count > 1 && count === w * h && nodes.some(n => {
+            const near = gap => gap > 0 && gap <= 2 * pad;
+            const atTopOrBottom = (!y0 && near(n.y0 - y1)) || (y1 === height - 1 && near(y0 - n.y1));
+            const atLeftOrRight = (!x0 && near(n.x0 - x1)) || (x1 === width - 1 && near(x0 - n.x1));
+            return (atTopOrBottom && w <= pad && Math.abs(x0 + x1 - n.x0 - n.x1) <= pad)
+                || (atLeftOrRight && h <= pad && Math.abs(y0 + y1 - n.y0 - n.y1) <= pad);
+        })) continue;
+        if (length < 2 * span || span <= pad) return null;
+        // 軸を横向きに見て、片端だけが上下に広がることを確認する。
+        const ink = (u, v) => vertical ? mask[(y0 + u) * width + x0 + v] : mask[(y0 + v) * width + x0 + u];
+        const middle = span >> 1;
+        let axis = false, start = false, end = false;
+        for (let v = 0; v < span; v++) {
+            let full = true;
+            for (let u = 0; u < length; u++) {
+                if (!ink(u, v)) full = false;
+                else if (Math.abs(v - middle) >= pad) {
+                    if (u < length / 2) start = true;
+                    else end = true;
+                }
+            }
+            if (full && Math.abs(v - middle) < pad) axis = true;
+        }
+        if (!axis || start === end) return null;
+        // T字の端子や太い終端は矢尻ではない。先端は両翼より先に出る。
+        const tip = start ? 0 : length - 1;
+        for (let v = 0; v < span; v++) {
+            if (Math.abs(v - middle) >= pad && ink(tip, v)) return null;
+        }
+        arrows.push({ x0, x1, y0, y1, vertical, start, span });
+    }
+    if (arrows.length < nodes.length - 1) return null;
+    for (const arrow of arrows) {
+        const { vertical, start, span } = arrow;
+        const [lo, hi, a, b] = vertical ? ["y0", "y1", "x0", "x1"] : ["x0", "x1", "y0", "y1"];
+        const aligned = nodes.filter(n => Math.abs(n[a] + n[b] - arrow[a] - arrow[b]) <= 2 * pad);
+        const left = aligned.filter(n => n[hi] < arrow[lo] && arrow[lo] - n[hi] <= span);
+        const right = aligned.filter(n => n[lo] > arrow[hi] && n[lo] - arrow[hi] <= span);
+        if (left.length !== 1 || right.length !== 1) return null;
+        const [from, to] = start ? [right[0], left[0]] : [left[0], right[0]];
+        if (from.next.includes(to)) return null;
+        from.next.push(to);
+        to.incoming++;
+    }
+    // 分岐は同じ深さの枠を画面順に、合流先は全ての入力を読んだ後に一度だけ読む。
+    const boxes = [];
+    while (boxes.length < nodes.length) {
+        const level = nodes.filter(n => !n.incoming);
+        if (!level.length || (!boxes.length && level.length !== 1)) return null;
+        for (const n of level) {
+            boxes.push({ bands: n.bands });
+            n.incoming = -1;
+            for (const to of n.next) to.incoming--;
+        }
+    }
+    return { boxes, background: 255, titleCount: 0, headerGrid: true };
+}
+
+
+function findOcrGrid(canvas, evidence) {
+    const { width, height } = canvas;
+    // 文字帯の最小高さ6pxが2本、帯を分ける空白が2px必要。
+    if (width < 100 || height < 14) return null;
+    if (width * height > OCR_ILLUSTRATION_MAX_AREA) return findScaledHeaderGrid(canvas);
+    return findGridWithinBudget(canvas, evidence);
+}
+
 // 全幅の認識では、複数行のセルと隣のセルが確信度90以上でも混線する。
 // 原画像から閉じた格子を確認し、上下の本文も独立した領域に残す。
-function findOcrGrid(canvas) {
+function findGridWithinBudget(canvas, evidence) {
     const { width, height } = canvas;
-    if (width < 100 || height < 60 || width * height > OCR_ILLUSTRATION_MAX_AREA) return null;
-    const { mask, background } = buildOcrInkMask(readOcrCanvasPixels(canvas), width, height);
+    const pixels = readOcrCanvasPixels(canvas);
+    const { mask, background } = buildOcrInkMask(pixels, width, height);
+    if (height >= 60) {
+        const grid = findClosedGrid(mask, width, height, background, evidence)
+            || (background ? findHeaderGrid(pixels, mask, width, height) : null);
+        if (grid) return grid;
+    }
+    return background ? findSingleGridRow(mask, width, height) || findFlowDiagram(mask, width, height) : null;
+}
+
+function findClosedGrid(mask, width, height, background, evidence) {
     const rules = (horizontal, minLength) => {
         const lines = [];
+        // 拡大表示で外枠の途中の1画素が背景色になっても、同じ走査線の
+        // 隣り合う2区間だけをつなぐ。文字抽出用のマスクは変更しない。
+        let lastLine = -1, lastStart, lastEnd;
         forEachOcrInkRun(mask, width, height, horizontal, (start, end, line) => {
-            if (end - start < minLength) return;
+            const from = line === lastLine && start === lastEnd + 1 ? lastStart : start;
+            lastLine = line;
+            lastStart = start;
+            lastEnd = end;
+            if (end - from < minLength) return;
+            start = from;
             const prev = lines.at(-1);
-            if (prev && prev.hi === line) {
-                prev.hi++;
+            if (prev && (prev.hi === line || prev.hi === line + 1)) {
+                prev.hi = line + 1;
                 prev.start = Math.min(prev.start, start);
                 prev.end = Math.max(prev.end, end);
             } else lines.push({ lo: line, hi: line + 1, start, end });
@@ -1191,34 +1625,45 @@ function findOcrGrid(canvas) {
     const top = rows[0].lo, bottom = rows.at(-1).hi;
     if (bottom - top < height * 0.45) return null;
     const cols = rules(false, (bottom - top) * 0.9);
-    if (cols.length < 3 || (cols.length - 1) * (rows.length - 1) > 24) return null;
+    // 片側の外枠が開いていても、全横線の端と列間の線が揃い、
+    // 全区画に文字があれば、横線の端を幅ゼロの外枠として検査できる。
+    if (cols.length >= 2 && cols.length * (rows.length - 1) <= 64
+        && cols.every(c => Math.abs(c.start - top) <= 3 && Math.abs(c.end - bottom) <= 3)
+        && rows.every(r => Math.abs(r.start - rows[0].start) <= 3 && Math.abs(r.end - rows[0].end) <= 3)) {
+        const edges = cols.map(c => c.lo);
+        const first = rows[0].start, last = rows[0].end;
+        if (Math.abs(cols[0].lo - first) <= 3 && last - cols.at(-1).hi >= 20) edges.push(last);
+        else if (Math.abs(cols.at(-1).hi - last) <= 3 && cols[0].lo - first >= 20) edges.unshift(first);
+        if (edges.length > cols.length && rows.slice(1).every((row, i) =>
+            edges.slice(1).every((x, j) => x - edges[j] >= 20 &&
+                gridTextBands(mask, width, edges[j] + 3, rows[i].hi, x - 2, row.lo)
+                    .some(b => b.y1 - b.y0 >= 6)))) {
+            if (evidence) evidence.openTable = true;
+            const boundary = { start: top, end: bottom };
+            if (edges[0] === first && first < cols[0].lo - 3) cols.unshift({ ...boundary, lo: first, hi: first });
+            else cols.push({ ...boundary, lo: last, hi: last });
+        }
+    }
+    // セル数も認識用画像の上限（64文字行）に合わせ、実際の行数と面積は合成前に検査する。
+    if (cols.length < 3 || (cols.length - 1) * (rows.length - 1) > 64) return null;
     const left = cols[0].lo, right = cols.at(-1).hi;
     const spans = (lines, start, end) => lines.every(line =>
         Math.abs(line.start - start) <= 3 && Math.abs(line.end - end) <= 3);
     if (!spans(rows, left, right) || !spans(cols, top, bottom)) return null;
 
+    // 色付きの見出しだけ縦罫線の縁が1画素太くなり、縦棒として読まれた。
+    // セルの上下を完全につなぐ場合だけ、その縁を文字領域から外す。
+    function spansCell(x, y0, y1) {
+        for (let y = y0; y < y1; y++) {
+            if (!mask[y * width + x]) return false;
+        }
+        return true;
+    }
+
     const boxes = [];
     let multiline = false;
     function add(x0, y0, x1, y1, cell) {
-        const bands = [];
-        for (let y = y0; y < y1; y++) {
-            let count = 0, first = x1, last = x0;
-            for (let x = x0; x < x1; x++) {
-                if (!mask[y * width + x]) continue;
-                first = Math.min(first, x);
-                last = Math.max(last, x);
-                count++;
-            }
-            if (count < 2) continue;
-            const band = bands.at(-1);
-            if (!band || y > band.y1 + 1) {
-                bands.push({ y0: y, y1: y + 1, x0: first, x1: last + 1 });
-            } else {
-                band.y1 = y + 1;
-                band.x0 = Math.min(band.x0, first);
-                band.x1 = Math.max(band.x1, last + 1);
-            }
-        }
+        const bands = gridTextBands(mask, width, x0, y0, x1, y1);
         // 罫線の外縁に残るアンチエイリアスは独立した文字行ではない。
         if (bands[0]?.y1 <= y0 + 2) bands.shift();
         if (bands.at(-1)?.y0 >= y1 - 2) bands.pop();
@@ -1238,7 +1683,9 @@ function findOcrGrid(canvas) {
         for (let c = 1; c < cols.length; c++) {
             const x0 = cols[c - 1].hi, x1 = cols[c].lo;
             if (x1 - x0 < 20) return null;
-            add(x0, y0, x1, y1, true);
+            const start = spansCell(x0, y0, y1) ? x0 + 1 : x0;
+            const end = spansCell(x1 - 1, y0, y1) ? x1 - 1 : x1;
+            add(start, y0, end, y1, true);
         }
     }
     add(0, bottom, width, height, false);

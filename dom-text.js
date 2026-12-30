@@ -800,11 +800,14 @@ async function collectRegionText(rect) {
     // 選択範囲の大半が画像で、文字はその周りに少しあるだけ（キャプションや
     // 見出しだけ）の場合は、画像の中の文字こそが読みたいものと考えられる。
     // ページ内テキストだけを読むと肝心の中身を飛ばすため、OCRへ回す。
+    const mixed = out.textArea > 0 ? mixedRegion(out.units) : undefined;
     if (stats.opaqueRatio >= DOM_TEXT_IMAGE_DOMINANT_RATIO
         && out.textArea * DOM_TEXT_IMAGE_VS_TEXT_RATIO < opaqueArea) {
-        return { ok: false, text, chars, reason: "選択範囲の大半が画像", stats };
+        // 表を確定できた場合のみ周囲のDOMを再利用し、それ以外は従来の全面OCRへ戻す。
+        const gridOnly = mixed?.images.length === 1 && out.foreignArea === 0;
+        return { ok: false, text, chars, reason: "選択範囲の大半が画像", stats,
+            mixed: gridOnly ? { ...mixed, gridOnly: true } : undefined };
     }
-    const mixed = out.textArea > 0 ? mixedRegion(out.units) : undefined;
     return { ok: true, text, chars, reason: "", stats, mixed };
 }
 

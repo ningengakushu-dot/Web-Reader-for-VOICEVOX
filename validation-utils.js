@@ -24,6 +24,7 @@
             || mixed.fallback.length > 200000 || !Array.isArray(mixed.images) || !Array.isArray(mixed.parts)
             || mixed.images.length < 1 || mixed.images.length > 4
             || mixed.parts.length !== mixed.images.length + 1) return false;
+        if (mixed.gridOnly !== undefined && (mixed.gridOnly !== true || mixed.images.length !== 1)) return false;
         let length = 0;
         for (const part of mixed.parts) {
             if (typeof part !== "string") return false;

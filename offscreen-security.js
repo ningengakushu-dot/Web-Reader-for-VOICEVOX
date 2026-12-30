@@ -76,6 +76,7 @@
             if (message.mixed) {
                 sanitized.mixed = {
                     fallback: message.mixed.fallback,
+                    ...(message.mixed.gridOnly && { gridOnly: true }),
                     parts: message.mixed.parts.slice(),
                     images: message.mixed.images.map(({ rect: { x, y, width, height } }) =>
                         ({ rect: { x, y, width, height } }))
