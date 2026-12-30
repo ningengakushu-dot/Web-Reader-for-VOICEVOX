@@ -558,7 +558,10 @@ function refreshReadingBadge(tabId) {
         clearTimeout(badgeClearTimers.get(tabId));
         badgeClearTimers.delete(tabId);
     }
-    if (badge) ignoreClosedTab(chrome.action.setBadgeBackgroundColor({ tabId, color: badge.color }));
+    if (badge) {
+        ignoreClosedTab(chrome.action.setBadgeBackgroundColor({ tabId, color: badge.color }));
+        ignoreClosedTab(chrome.action.setBadgeTextColor({ tabId, color: "#ffffff" }));
+    }
     ignoreClosedTab(chrome.action.setBadgeText({ tabId, text: badge?.text ?? "" }));
     ignoreClosedTab(chrome.action.setTitle({ tabId,
         title: badge ? badge.title + "\n" + ACTION_DEFAULT_TITLE : ACTION_DEFAULT_TITLE }));

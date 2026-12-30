@@ -58,7 +58,7 @@ function createHarness(initialSession = {}, { rejectEnqueue = false, beforeOffsc
             removeAll(cb) { cb?.(); }, create(_value, cb) { cb?.(); }, onClicked: { addListener() {} }
         },
         action: {
-            onClicked: { addListener() {} }, setBadgeBackgroundColor() {}, setBadgeText({ tabId, text }) { badges.set(tabId, text); },
+            onClicked: { addListener() {} }, setBadgeBackgroundColor() {}, setBadgeTextColor() {}, setBadgeText({ tabId, text }) { badges.set(tabId, text); },
             setTitle({ tabId, title }) { titles.set(tabId, title); }
         },
         commands: { onCommand: { addListener() {} } },
