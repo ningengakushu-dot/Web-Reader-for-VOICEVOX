@@ -98,6 +98,9 @@ function sanitizeSpeechText(text) {
         .replace(/(?<=[0-9０-９][年月日時分秒%％円℃度]?)\s*[〜～]\s*(?=[0-9０-９])/g, "から")
         // 度は数字の直後に限る（「°」単独の飾りには触れない）
         .replace(/(?<=[0-9０-９])\s*°(?![CFｃｆ])/g, "度")
+        // OCR で型番・設問番号のハイフン（Q1-1 等）が長音や漢数字「一」に崩れた表記を補正する。
+        // VOICEVOX は「Q1一1」「Q1ーー1」を不自然な長音・ジュウイチ寄りに読むためハイフンへ戻す。
+        .replace(/(?<=[A-Za-z]\d+)[ー―—–−一]+(?=\d)/g, "-")
         // 金額 ¥12,800 → 12,800円（そのままだと「エン、イチマン…」と先に読まれる）
         .replace(/[¥￥]\s*(\d[\d,]*(?:\.\d+)?)/g, "$1円")
         // 日付 2026/08/16・2026-08-16（そのままだと「ゼロハチ、ジュウロク」と読まれる）
@@ -271,18 +274,18 @@ function splitText(text) {
     for (const sentence of sentences) {
         let rest = sentence.trim();
         if (!rest || !SPEECH_READABLE_RE.test(rest)) continue;
-        // 先頭の数件は、節の区切り（読点・英文の文末）で小さく切り出せるならそうする。
-        // 節の区切りが無い文は無理に語の途中で切らず、通常の上限で扱う。
-        // 切り出した先頭が上限の半分にも満たない（「新型センサー、」のような短い語句）
-        // 場合もやめる: 直後の長い件の合成がその短い音声の再生中に終わらず、開始直後に
-        // 途切れる方が、待ち時間より目立つ。
-        while (rest && result.length < SPEECH_LEAD_COSTS.length) {
-            const lead = SPEECH_LEAD_COSTS[result.length];
-            const [head, ...tail] = splitByCost(rest, lead, 1, 1, false);
-            const headCost = speechCost(head);
-            if (headCost > lead || (tail.length > 0 && headCost < lead / 2)) break;
-            push(head);
-            rest = tail.join("");
+        // 先頭の数件は、1文自体が通常上限(SPEECH_SOFT_COST)を超える長文のときだけ
+        // 節の区切り（読点・英文の文末）で小さく切り出して発話開始を早める。
+        // 120コスト以内に収まる通常の1文を読点の途中で分けると、文中に不自然な間が入るため分割しない。
+        if (speechCost(rest) > SPEECH_SOFT_COST) {
+            while (rest && result.length < SPEECH_LEAD_COSTS.length) {
+                const lead = SPEECH_LEAD_COSTS[result.length];
+                const [head, ...tail] = splitByCost(rest, lead, 1, 1, false);
+                const headCost = speechCost(head);
+                if (headCost > lead || (tail.length > 0 && headCost < lead / 2)) break;
+                push(head);
+                rest = tail.join("");
+            }
         }
         if (rest) splitByCost(rest, SPEECH_SOFT_COST, 1).forEach(push);
         if (result.length >= SPEECH_MAX_CHUNKS) break;
