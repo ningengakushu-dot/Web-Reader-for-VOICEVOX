@@ -1,11 +1,15 @@
 // 追加の公開Webページ候補（SVG図・フロー図・白書グラフ・大学・EC仕様表・マニュアル・追加ホールドアウト）を
 // 探索し、discovered-full.json へマージするスクリプト。
 import { readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { chromeExecutable, chromium } from "./deps.mjs";
 
-const cacheDir = resolve(process.argv[2] || process.env.READING_EVAL_CACHE || resolve(tmpdir(), "vvradio-reading-eval-cache"));
+const rawCacheDir = process.argv[2] || process.env.READING_EVAL_CACHE;
+if (!rawCacheDir) {
+    console.error("Usage: node tools/reading-eval/discover-extra.mjs <cacheDir> (or set READING_EVAL_CACHE)");
+    process.exit(1);
+}
+const cacheDir = resolve(rawCacheDir);
 const basePath = resolve(cacheDir, "discovered-full.json");
 const base = JSON.parse(readFileSync(basePath, "utf8"));
 

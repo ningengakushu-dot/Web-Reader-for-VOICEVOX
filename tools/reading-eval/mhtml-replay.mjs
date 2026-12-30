@@ -74,7 +74,7 @@ export function buildReplayBundle(filePath, prefix) {
     const mapUrl = (rawUrl) => {
         if (!rawUrl) return rawUrl;
         const trimmed = rawUrl.trim();
-        if (trimmed.startsWith("data:") || trimmed.startsWith("#") || trimmed.startsWith("javascript:")) return rawUrl;
+        if (/^(?:data:|javascript:|vbscript:|#)/i.test(trimmed)) return rawUrl;
         if (resources.has(trimmed)) return `${prefix}/res?u=${encodeURIComponent(trimmed)}`;
         try {
             const abs = new URL(trimmed, baseUrl).href;
@@ -106,7 +106,24 @@ export function buildReplayBundle(filePath, prefix) {
     }
     // UTF-8 として配信するため、meta の旧 charset 宣言（Shift_JIS 等）を UTF-8 に統一する
     html = html.replace(/charset\s*=\s*["']?(?:shift_jis|shift-jis|sjis|x-sjis|euc-jp|iso-2022-jp)["']?/gi, "charset=utf-8");
-    html = html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "");
+    // MHTML オフライン再現時の副作用を防ぐため <script> 要素を安全に除去する
+    const stripScriptElements = (input) => {
+        let out = input;
+        while (true) {
+            const lower = out.toLowerCase();
+            const start = lower.indexOf("<script");
+            if (start < 0) break;
+            const endTag = lower.indexOf("</script", start + 7);
+            if (endTag < 0) {
+                out = out.slice(0, start);
+                break;
+            }
+            const closeGt = lower.indexOf(">", endTag + 8);
+            out = out.slice(0, start) + (closeGt >= 0 ? out.slice(closeGt + 1) : "");
+        }
+        return out;
+    };
+    html = stripScriptElements(html);
     html = html.replace(/(<(?:img|link|source|image)\b[^>]*?\s(?:src|href|xlink:href)\s*=\s*)(["'])([^"']+)\2/gi,
         (m, pre, q, u) => `${pre}${q}${mapUrl(u)}${q}`);
     html = html.replace(/(\ssrcset\s*=\s*)(["'])([^"']+)\2/gi, (m, pre, q, val) => {

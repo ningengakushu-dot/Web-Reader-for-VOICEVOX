@@ -3,10 +3,14 @@
 // 実Chromeで計測してカタログ JSON を生成するスクリプト。
 // 第三者コンテンツ（画像・HTML本文等）はリポジトリ外のローカルキャッシュへ保存し、公開リポジトリへ同梱しない。
 import { mkdirSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { chromeExecutable as chromePath, chromium } from "./deps.mjs";
-const outDir = resolve(process.argv[2] || process.env.READING_EVAL_CACHE || resolve(tmpdir(), "vvradio-reading-eval-cache"));
+const rawOutDir = process.argv[2] || process.env.READING_EVAL_CACHE;
+if (!rawOutDir) {
+    console.error("Usage: node tools/reading-eval/discover-pages.mjs <outDir> [--full] (or set READING_EVAL_CACHE)");
+    process.exit(1);
+}
+const outDir = resolve(rawOutDir);
 const mode = process.argv.includes("--full") ? "full" : "pilot";
 mkdirSync(outDir, { recursive: true });
 

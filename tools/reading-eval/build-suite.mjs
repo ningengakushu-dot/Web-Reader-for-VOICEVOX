@@ -8,12 +8,16 @@
 // - holdout ページの内容は開発中に閲覧・分析せず、最終評価フェーズ専用に分離出力する。
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
 import { extname, resolve } from "node:path";
 import { chromeExecutable, chromium } from "./deps.mjs";
 import { buildReplayBundle } from "./mhtml-replay.mjs";
 
-const cacheDir = resolve(process.argv[2] || process.env.READING_EVAL_CACHE || resolve(tmpdir(), "vvradio-reading-eval-cache"));
+const rawCacheDir = process.argv[2] || process.env.READING_EVAL_CACHE;
+if (!rawCacheDir) {
+    console.error("Usage: node tools/reading-eval/build-suite.mjs <cacheDir> (or set READING_EVAL_CACHE)");
+    process.exit(1);
+}
+const cacheDir = resolve(rawCacheDir);
 const manifest = JSON.parse(readFileSync(resolve(cacheDir, "snapshots-manifest.json"), "utf8"));
 const pdfManifest = JSON.parse(readFileSync(resolve(cacheDir, "pdfs-manifest.json"), "utf8"));
 

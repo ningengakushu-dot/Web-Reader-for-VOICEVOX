@@ -2,11 +2,15 @@
 // 画面キャプチャ PNG を取得する（第三者 PDF はリポジトリ外のキャッシュにのみ保存）。
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { chromeExecutable, chromium } from "./deps.mjs";
 
-const outDir = resolve(process.argv[2] || process.env.READING_EVAL_CACHE || resolve(tmpdir(), "vvradio-reading-eval-cache"));
+const rawOutDir = process.argv[2] || process.env.READING_EVAL_CACHE;
+if (!rawOutDir) {
+    console.error("Usage: node tools/reading-eval/snapshot-pdfs.mjs <outDir> (or set READING_EVAL_CACHE)");
+    process.exit(1);
+}
+const outDir = resolve(rawOutDir);
 const pdfRoot = resolve(outDir, "pdfs");
 mkdirSync(pdfRoot, { recursive: true });
 

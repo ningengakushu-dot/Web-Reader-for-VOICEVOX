@@ -89,16 +89,31 @@ function getMhtmlBundle(pageId) {
 const server = createServer(async (req, res) => {
     try {
         const url = new URL(req.url, "http://127.0.0.1");
-        // 1. VOICEVOX (127.0.0.1:50021) へのプロキシ転送と観測
+        // 1. VOICEVOX (127.0.0.1:50021) へのプロキシ転送と観測（許可エンドポイントのみ固定転送）
         if (url.origin === engineBase.origin) {
-            const target = new URL(url.pathname + url.search, engineBase);
+            let target = null;
+            if (url.pathname === "/version") target = new URL("/version", engineBase);
+            else if (url.pathname === "/speakers") target = new URL("/speakers", engineBase);
+            else if (url.pathname === "/audio_query") target = new URL("/audio_query", engineBase);
+            else if (url.pathname === "/synthesis") target = new URL("/synthesis", engineBase);
+            if (!target) return res.writeHead(404).end();
+            if (url.pathname === "/audio_query") {
+                target.searchParams.set("text", url.searchParams.get("text") ?? "");
+                target.searchParams.set("speaker", url.searchParams.get("speaker") ?? String(speakerId));
+            } else if (url.pathname === "/synthesis") {
+                target.searchParams.set("speaker", url.searchParams.get("speaker") ?? String(speakerId));
+                if (url.searchParams.has("enable_interrogative_upspeak")) {
+                    target.searchParams.set("enable_interrogative_upspeak", url.searchParams.get("enable_interrogative_upspeak"));
+                }
+            }
+            const method = (url.pathname === "/version" || url.pathname === "/speakers") ? "GET" : "POST";
             const chunks = [];
             for await (const chunk of req) chunks.push(chunk);
-            const bodyBuf = chunks.length ? Buffer.concat(chunks) : undefined;
+            const bodyBuf = chunks.length && method === "POST" ? Buffer.concat(chunks) : undefined;
             const t0 = performance.now();
             const upstream = await fetch(target, {
-                method: req.method,
-                headers: req.headers["content-type"] ? { "Content-Type": req.headers["content-type"] } : undefined,
+                method,
+                headers: method === "POST" ? { "Content-Type": "application/json" } : undefined,
                 body: bodyBuf
             });
             const respBuf = Buffer.from(await upstream.arrayBuffer());
