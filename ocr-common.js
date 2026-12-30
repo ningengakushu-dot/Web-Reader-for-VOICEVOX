@@ -725,8 +725,14 @@ async function recognizeWithOrientation(sourceCanvas, workerProvider) {
     // 一次全文認識の前に構造化バッチ認識を試行し、混線防止と高速化を両立する。
     // 図解(diagram)は既存の findOcrIllustrationLayout を優先して既存38件の契約を守り、
     // 既存側が非該当の図解だけを後段で拾う。
-    const universalLayout = typeof findUniversalOcrLayout === "function"
-        ? findUniversalOcrLayout(sourceCanvas) : null;
+    let universalLayout = null;
+    if (typeof findUniversalOcrLayout === "function") {
+        try {
+            universalLayout = findUniversalOcrLayout(sourceCanvas);
+        } catch {
+            universalLayout = null;
+        }
+    }
     if (universalLayout && universalLayout.kind !== "diagram") {
         try {
             const worker = await workerProvider("jpn");

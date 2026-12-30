@@ -223,7 +223,15 @@ const api = ctx.VVRadioOcrLayout;
     assert.equal(layout.colorBoxCount, 1, '黒帯上の白文字や中空アイコンを独立色ボックスに誤計上しない');
 }
 
-// 6. 縦書き中の90度時計回り回転英数字の局所復元契約
+// 6. 密接した横線（14px未満間隔）のみの狭い領域で例外を投げず null を返す
+{
+    const cv = new MiniCanvas(240, 52);
+    cv.fill(0, 0, 240, 52, 255, 255, 255);
+    for (const y of [15, 25, 35]) cv.fill(0, y, 240, y + 1, 0, 0, 0);
+    assert.equal(api.findUniversalOcrLayout(cv), null, '有効な行区間が残らない密接横線で例外を出さず null を返す');
+}
+
+// 7. 縦書き中の90度時計回り回転英数字の局所復元契約
 (async () => {
     const cv = new MiniCanvas(100, 260);
     cv.fill(0, 0, 100, 260, 255, 255, 255);

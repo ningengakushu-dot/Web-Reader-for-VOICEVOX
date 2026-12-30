@@ -631,9 +631,40 @@ function collectFromSvgElement(svgEl, box, overlap, sel, offset, out, context) {
         if (area <= 0) continue;
         const inter = rectIntersectionArea(r, sel);
         if (inter / area < 0.35) continue;
-        const txt = (el.textContent || "").replace(/\s+/g, " ").trim();
+        let txt = "";
+        let useRect = r;
+        if (inter / area >= 0.9) {
+            txt = (el.textContent || "").replace(/\s+/g, " ").trim();
+        } else {
+            // 部分選択された SVG テキストは文字単位で選択矩形にクリップし、範囲外の混入を防ぐ
+            const doc = el.ownerDocument;
+            if (doc && typeof doc.createTreeWalker === "function" && typeof doc.createRange === "function") {
+                const tw = doc.createTreeWalker(el, globalThis.NodeFilter?.SHOW_TEXT ?? 4);
+                const clipped = [];
+                let tn = tw.nextNode();
+                while (tn) {
+                    const piece = clipTextNode(tn, sel, offset, doc.createRange(), false);
+                    if (piece && piece.text.trim()) {
+                        clipped.push(piece);
+                    }
+                    tn = tw.nextNode();
+                }
+                if (clipped.length) {
+                    txt = clipped.map(p => p.text).join("").replace(/\s+/g, " ").trim();
+                    useRect = {
+                        left: Math.min(...clipped.map(p => p.rect.left)),
+                        top: Math.min(...clipped.map(p => p.rect.top)),
+                        right: Math.max(...clipped.map(p => p.rect.right)),
+                        bottom: Math.max(...clipped.map(p => p.rect.bottom))
+                    };
+                }
+            } else {
+                // 文字クリップできない環境での部分重なりは全体丸読みせず OCR フォールバックへ譲る
+                return false;
+            }
+        }
         if (!txt) continue;
-        items.push({ text: txt, rect: r, cx: (r.left + r.right) / 2, cy: (r.top + r.bottom) / 2 });
+        items.push({ text: txt, rect: useRect, cx: (useRect.left + useRect.right) / 2, cy: (useRect.top + useRect.bottom) / 2 });
     }
     if (!items.length) return false;
     // Y帯（高さの45%以上重なるか Y中心差<=14px）ごとに上→下、同一帯内は左→右へ整列

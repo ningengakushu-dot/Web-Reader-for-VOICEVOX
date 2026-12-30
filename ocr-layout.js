@@ -462,6 +462,7 @@ function detectUniversalTable(stats, isVerticalText) {
         const ry0 = yEdges[r].hi, ry1 = yEdges[r + 1].lo;
         if (ry1 - ry0 >= 14) rowRanges.push({ y0: ry0, y1: ry1, edgeAbove: yEdges[r], edgeBelow: yEdges[r + 1] });
     }
+    if (rowRanges.length < 2) return null;
     const tableTop = rowRanges[0].y0, tableBottom = rowRanges.at(-1).y1;
     const vSeps = findVerticalSeparators(stats, tableTop, tableBottom, 0.32);
     const hasInnerWallPre = vSeps.some(s => s.lo >= 20 && s.hi <= width - 20);

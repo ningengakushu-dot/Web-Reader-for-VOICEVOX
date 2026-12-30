@@ -602,9 +602,29 @@ try {
 
             let expectedMora = "";
             if (item.expectedVariants?.length) {
-                const primaryExp = Array.isArray(item.expectedVariants[0])
-                    ? item.expectedVariants[0].join("。") : item.expectedVariants.join("。");
-                if (primaryExp) expectedMora = await fetchExpectedMora(primaryExp.slice(0, 400));
+                const units = Array.isArray(item.expectedVariants[0])
+                    ? item.expectedVariants[0] : item.expectedVariants;
+                const moraParts = [];
+                let buf = "";
+                const flushBuf = async () => {
+                    if (!buf) return;
+                    moraParts.push(await fetchExpectedMora(buf));
+                    buf = "";
+                };
+                for (const u of units) {
+                    const seg = String(u || "").trim();
+                    if (!seg) continue;
+                    if (buf.length + seg.length + 1 > 200) await flushBuf();
+                    if (seg.length > 200) {
+                        for (let i = 0; i < seg.length; i += 200) {
+                            moraParts.push(await fetchExpectedMora(seg.slice(i, i + 200)));
+                        }
+                    } else {
+                        buf = buf ? `${buf}。${seg}` : seg;
+                    }
+                }
+                await flushBuf();
+                expectedMora = moraParts.join("");
             }
 
             const score = item.expectedVariants

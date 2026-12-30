@@ -289,6 +289,16 @@ function createHarness({ voiceError } = {}) {
         };
         const tblRange = { commonAncestorContainer: tr, startContainer: tr, endContainer: tr, startOffset: 0, endOffset: 2, intersectsNode: () => true };
         assert.equal(ctxWindow.extractSelectionRangeText(tblRange), '税率\n5％', '表セルの通常選択でセル間に改行境界を保つ');
+        const pEn = mkEl('P', null, { display: 'block' });
+        const s1 = mkEl('SPAN', pEn);
+        const s2 = mkEl('SPAN', pEn);
+        const enNodes = [mkTxt('   ', pEn), s1, mkTxt('Hello', s1), mkTxt(' ', pEn), s2, mkTxt('world', s2)];
+        f.document.createTreeWalker = () => {
+            let idx = -1;
+            return { nextNode: () => (++idx < enNodes.length ? enNodes[idx] : null) };
+        };
+        const enRange = { commonAncestorContainer: pEn, startContainer: pEn, endContainer: pEn, startOffset: 0, endOffset: 3, intersectsNode: () => true };
+        assert.equal(ctxWindow.extractSelectionRangeText(enRange), 'Hello world', 'インライン要素間の空白ノードを保持しつつ行頭インデントは除去する');
     }
     console.log('selection reading across frames: PASSED');
 })().catch((error) => { console.error(error); process.exitCode = 1; });

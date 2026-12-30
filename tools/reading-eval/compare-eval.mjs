@@ -33,7 +33,9 @@ const fPct = (v) => v == null ? "-" : `${(v * 100).toFixed(2)}%`;
 const fMs = (v) => v == null ? "-" : `${Math.round(v)}ms`;
 
 function aggregate(list, side) {
-    const items = list.map(p => p[side]).filter(r => r.score && r.ambiguity === "clear");
+    // 両側とも正常スコアを持つ同一母集団で集計し、新規失敗による見かけ上の平均改善を防ぐ
+    const paired = list.filter(p => p.before.score && p.after.score && p.after.ambiguity === "clear");
+    const items = paired.map(p => p[side]);
     return {
         n: items.length,
         cerMean: avg(items.map(r => r.score.cer)),
@@ -79,8 +81,15 @@ const groupBy = (keyFn) => {
 
 const improved = [];
 const regressed = [];
+const newlyFailed = [];
 for (const p of pairs) {
-    if (!p.before.score || !p.after.score || p.after.ambiguity !== "clear") continue;
+    if (p.after.ambiguity !== "clear") continue;
+    if (p.before.score && !p.after.score) {
+        newlyFailed.push(p);
+        regressed.push(p);
+        continue;
+    }
+    if (!p.before.score || !p.after.score) continue;
     const dCer = p.after.score.cer - p.before.score.cer;
     const dBrk = p.after.score.boundaryF1 - p.before.score.boundaryF1;
     const dOrd = p.after.score.orderAccuracy - p.before.score.orderAccuracy;
@@ -88,11 +97,12 @@ for (const p of pairs) {
     else if (dCer > 0.005 || (Math.abs(dCer) <= 0.005 && (dBrk < -0.02 || dOrd < -0.02))) regressed.push(p);
 }
 
+const pairedClearCount = pairs.filter(p => p.before.score && p.after.score && p.after.ambiguity === "clear").length;
 const md = [
     `# 修正前後 定量比較レポート`,
     "",
-    `- 比較対象ケース数: ${pairs.length}（画像SHA-256不一致: ${hashMismatch}）`,
-    `- 改善: ${improved.length}件 / 悪化: ${regressed.length}件 / 同等: ${pairs.filter(p => p.after.score && p.after.ambiguity === "clear").length - improved.length - regressed.length}件`,
+    `- 比較対象ケース数: ${pairs.length}（画像SHA-256不一致: ${hashMismatch}、新規失敗: ${newlyFailed.length}件）`,
+    `- 改善: ${improved.length}件 / 悪化: ${regressed.length}件（うち新規失敗: ${newlyFailed.length}件） / 同等: ${pairedClearCount - improved.length - (regressed.length - newlyFailed.length)}件`,
     "",
     sectionTable("全体および評価軸・データ分割別", [
         ["全体", pairs],
@@ -104,7 +114,9 @@ const md = [
     "## 悪化事例（要確認）",
     "",
     ...(regressed.length
-        ? regressed.map(p => `- \`${p.id}\` (${p.after.category}): CER ${fPct(p.before.score.cer)}→${fPct(p.after.score.cer)}, 順序 ${fPct(p.before.score.orderAccuracy)}→${fPct(p.after.score.orderAccuracy)}, 区切りF1 ${fPct(p.before.score.boundaryF1)}→${fPct(p.after.score.boundaryF1)}`)
+        ? regressed.map(p => !p.after.score
+            ? `- \`${p.id}\` (${p.after.category}): 新規失敗 (${p.after.error || "score missing"})`
+            : `- \`${p.id}\` (${p.after.category}): CER ${fPct(p.before.score.cer)}→${fPct(p.after.score.cer)}, 順序 ${fPct(p.before.score.orderAccuracy)}→${fPct(p.after.score.orderAccuracy)}, 区切りF1 ${fPct(p.before.score.boundaryF1)}→${fPct(p.after.score.boundaryF1)}`)
         : ["- なし"]),
     ""
 ].join("\n");

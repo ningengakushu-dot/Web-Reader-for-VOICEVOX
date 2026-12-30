@@ -104,6 +104,10 @@ content.parts.reading = {
                 parts.push(text);
                 prevBlock = blk;
                 pendingBreak = false;
+            } else if (text && parts.length && !pendingBreak && blockOf(node) === prevBlock
+                && !/\s$/.test(parts[parts.length - 1])) {
+                // 同一ブロック内のインライン要素間に挟まれた空白テキストノード（例: <span>Hello</span> <span>world</span>）を保持
+                parts.push(" ");
             }
             node = walker.nextNode();
         }
