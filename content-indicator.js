@@ -10,8 +10,11 @@ content.parts.indicator = {
     // （content script は constants.js を読み込まないため、キー名と既定値は直値で持つ）
     applyIconAppearance() {
         const keys = ["readerEnabled", "readerConsentVersion", "iconLeftClickAction", "iconRightClickAction", "iconSize", "iconStyle", "dotColor", "vv_character_icon", "vv_custom_icon"];
-        chrome.storage.local.get(keys, (res) => {
+        // OCRが一時的に変更する visibility と、利用者の表示設定を独立させる。
+        const setVisible = (value) => { this.indicator.hidden = value === false; };
+        chrome.storage.local.get(["iconVisible", ...keys], (res) => {
             if (!this.active || !this.indicator || chrome.runtime.lastError) return;
+            setVisible(res.iconVisible);
             this.applyIndicatorSize(res.iconSize || 32);
             this.applyIndicatorStyle(res);
         });
@@ -21,6 +24,7 @@ content.parts.indicator = {
             // detached になった indicator を触らないよう早期に抜ける。
             if (!this.active || !this.indicator) return;
             if (namespace !== 'local') return;
+            if (changes.iconVisible) setVisible(changes.iconVisible.newValue);
             if (changes.readerEnabled && changes.readerEnabled.newValue === false) {
                 this.regionReadGeneration++;
                 this.removeOcrOverlay();
@@ -148,6 +152,7 @@ content.parts.indicator = {
 
         this.indicator = document.createElement("div");
         this.indicator.id = "vvradio-indicator";
+        this.indicator.hidden = true;
         // 支援技術向けに役割と説明を付ける（tabindex は付けず、全ページのタブ順に
         // 余分な停止点を増やさない。キーボード操作はショートカットで行える）。
         this.indicator.setAttribute("role", "button");
@@ -211,6 +216,7 @@ content.parts.indicator = {
                 touch-action: none; user-select: none;
                 box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
             }
+            #vvradio-indicator[hidden] { display: none; }
             #vvradio-indicator:active { cursor: grabbing; }
             #vvradio-indicator.dragging { cursor: grabbing; }
             #vvradio-drag-surface {

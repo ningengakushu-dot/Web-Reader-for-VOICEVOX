@@ -245,12 +245,56 @@ select:focus-visible {
     margin-bottom: 16px;
 }
 
+.icon-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 14px 20px;
+    border-bottom: 1px solid #e3e7ef;
+}
+
 .icon-panel .group-title {
     margin: 0;
-    padding: 14px 20px;
     color: var(--icon-accent);
     font-size: 16px;
-    border-bottom: 1px solid #e3e7ef;
+}
+
+.icon-visibility {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 0;
+    cursor: pointer;
+}
+
+#icon-visible {
+    appearance: none;
+    width: 44px;
+    height: 24px;
+    margin: 0;
+    padding: 3px;
+    border-radius: 12px;
+    background: #717785;
+    cursor: pointer;
+}
+
+#icon-visible::before {
+    content: "";
+    display: block;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: white;
+}
+
+#icon-visible:checked { background: var(--icon-accent); }
+#icon-visible:checked::before { transform: translateX(20px); }
+#icon-visible:focus-visible { outline: 2px solid var(--icon-accent); outline-offset: 3px; }
+@media (forced-colors: active) {
+    #icon-visible { appearance: auto; }
+    #icon-visible::before { content: none; }
 }
 
 .icon-columns {

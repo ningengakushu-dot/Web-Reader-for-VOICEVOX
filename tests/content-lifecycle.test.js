@@ -21,13 +21,16 @@ const documentListeners = listenerRegistry();
 const windowListeners = listenerRegistry();
 const runtimeListeners = new Set();
 const storageListeners = new Set();
+const elementListeners = new Map();
 
 const createElement = () => ({
-    id: '', style: {}, textContent: '', className: '', hidden: false, disabled: false,
+    id: '', style: { setProperty(key, value) { this[key] = value; } }, textContent: '', className: '', hidden: false, disabled: false,
     classList: { add() {}, remove() {}, toggle() {} },
     appendChild() {}, remove() {}, setAttribute() {}, removeAttribute() {},
-    addEventListener() {}, removeEventListener() {}, attachShadow() { return createElement(); },
+    addEventListener(type, fn) { elementListeners.set(this.id + ':' + type, fn); },
+    removeEventListener() {}, attachShadow() { return createElement(); },
     querySelector() { return createElement(); }, focus() {},
+    getBoundingClientRect() { return { left: 100, top: 100, right: 132, bottom: 132 }; },
     offsetWidth: 16, offsetHeight: 16, offsetLeft: 0, offsetTop: 0
 });
 const documentMock = {
@@ -89,7 +92,9 @@ first.isTopFrame = true;
 const sendMessage = chromeMock.runtime.sendMessage;
 const pending = [];
 const notices = [];
+let stops = 0;
 chromeMock.runtime.sendMessage = (message, callback) => {
+    if (message.type === 'STOP_ALL') stops++;
     if (message.type === 'TOGGLE_PAUSE') pending.push(callback);
     else sendMessage(message, callback);
 };
@@ -105,6 +110,49 @@ function pauseRequest() {
     return pending.shift();
 }
 const paused = { success: true, paused: true };
+function selectRegion(dx, dy, trusted = true) {
+    first.startOcrSelection();
+    elementListeners.get('vvradio-ocr-overlay:mousedown')({
+        isTrusted: true, button: 0, clientX: 40, clientY: 40, preventDefault() {}
+    });
+    windowListeners.first('mouseup')({ isTrusted: trusted, clientX: 40 + dx, clientY: 40 + dy });
+}
+first.messageListener({ type: 'PLAYBACK_STARTED' });
+selectRegion(0, 0, false);
+assert.ok(first.ocrOverlay);
+assert.equal(stops, 0);
+first.removeOcrOverlay();
+selectRegion(0, 0);
+assert.equal(first.ocrOverlay, null);
+assert.equal(stops, 0, 'ページ内のクリックは選択のみ取り消す');
+assert.equal(first.isPlaying, true);
+const openRegion = () => first.messageListener({ type: 'START_OCR_SELECTION' }, {}, () => {});
+openRegion();
+assert.ok(first.ocrOverlay);
+openRegion();
+assert.equal(first.ocrOverlay, null);
+assert.equal(stops, 1, '再生中は範囲読み上げの再実行で停止');
+first.messageListener({ type: 'PLAYBACK_STOPPED' });
+openRegion();
+openRegion();
+assert.ok(first.ocrOverlay);
+assert.equal(stops, 1, '待機中は停止を送らない');
+first.removeOcrOverlay();
+first.messageListener({ type: 'PLAYBACK_PREPARING' });
+selectRegion(2, 1);
+assert.equal(stops, 1, '準備中の微小な揺れもクリック');
+openRegion();
+openRegion();
+assert.equal(stops, 2, '準備中の再実行で停止');
+first.startOcrSelection();
+windowListeners.first('keydown')({ key: 'Escape', preventDefault() {}, stopPropagation() {} });
+let selected;
+first.startRegionReading = rect => { selected = rect; };
+selectRegion(100, 2);
+assert.equal(selected, undefined);
+selectRegion(12, 12);
+assert.equal(selected.width, 12);
+assert.equal(stops, 2, 'Esc・細いドラッグ・範囲選択では停止しない');
 const stopped = pauseRequest();
 first.messageListener({ type: 'PLAYBACK_STOPPED' });
 stopped(paused);
@@ -139,12 +187,41 @@ pauseRequest()(paused);
 pauseRequest()({ success: false });
 assert.deepEqual(notices, ['読み上げを一時停止しました。', 'このタブに操作できる読み上げがありません。']);
 const staleReply = pauseRequest();
-chromeMock.runtime.sendMessage = sendMessage;
 
 // stale インスタンスなら古いリスナーを外したうえで新しいインスタンスへ置き換える。
 first.active = false;
 vm.runInContext(source, context, { filename: 'content-modules.js#stale-replaced' });
 const second = context.window.__vvRadioReaderInstance;
+second.isTopFrame = true;
+second.injectIndicator();
+second.applyIconAppearance();
+assert.equal(second.indicator.hidden, false);
+const change = [...storageListeners][0];
+change({ iconVisible: { newValue: false } }, 'local');
+assert.equal(second.indicator.hidden, true);
+second.startOcrSelection();
+second.messageListener({ type: 'PLAYBACK_STARTED' });
+assert.equal(second.indicator.hidden, true, '選択や再生で非表示設定を上書きしない');
+const rightClick = () => elementListeners.get('vvradio-ocr-overlay:contextmenu')({
+    isTrusted: true, clientX: 116, clientY: 116, preventDefault() {}
+});
+rightClick();
+assert.ok(second.ocrOverlay, '非表示の位置を右クリックしても停止しない');
+change({ iconVisible: { newValue: true } }, 'local');
+assert.equal(second.indicator.hidden, false);
+rightClick();
+assert.equal(second.ocrOverlay, null);
+assert.equal(stops, 3, 'ページ内アイコンの右クリックを繰り返すと停止');
+second.leftAction = 'capture';
+second.startOcrSelection();
+elementListeners.get('vvradio-ocr-overlay:mousedown')({
+    isTrusted: true, button: 0, clientX: 116, clientY: 116, preventDefault() {}
+});
+windowListeners.first('mouseup')({ isTrusted: true, clientX: 116, clientY: 116 });
+assert.equal(second.ocrOverlay, null);
+assert.equal(stops, 4, '左クリックに割り当てた場合も停止');
+chromeMock.runtime.sendMessage = sendMessage;
+second.messageListener({ type: 'PLAYBACK_STOPPED' });
 assert.notStrictEqual(second, first);
 staleReply(paused);
 assert.equal(notices.length, 2);

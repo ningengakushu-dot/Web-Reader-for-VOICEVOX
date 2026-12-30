@@ -30,9 +30,11 @@ try {
     await page.evaluate(() => {
         window.clicks = 0;
         window.reader = Object.assign({ active: true,
+            addStorageListener(fn) { window.onStorageChange = fn; },
             requestToggleReading() { clicks++; }, toggleReading() { clicks++; }
         }, VVRadioContent.parts.indicator);
         reader.injectIndicator();
+        reader.applyIconAppearance();
         document.addEventListener('pointermove', event => event.stopPropagation());
     });
     const child = page.frames().find(frame => frame.url().endsWith('/frame'));
@@ -57,6 +59,12 @@ try {
     assert.deepEqual(await page.evaluate(() => savedPosition), { left: 584, top: 284 });
     assert.deepEqual(await page.evaluate(() => [reader.indicator.offsetLeft, reader.indicator.offsetTop]), [584, 284]);
     assert.equal(await page.evaluate(() => clicks), 1, 'ドラッグでは読み上げを開始しない');
+    await page.evaluate(() => onStorageChange({ iconVisible: { newValue: false } }, 'local'));
+    assert.equal(await page.evaluate(() => getComputedStyle(reader.indicator).display), 'none');
+    await page.mouse.click(600, 300);
+    assert.equal(await page.evaluate(() => clicks), 1, '非表示中はクリックを受け取らない');
+    await page.evaluate(() => onStorageChange({ iconVisible: { newValue: true } }, 'local'));
+    assert.deepEqual(await page.evaluate(() => [reader.indicator.offsetLeft, reader.indicator.offsetTop]), [584, 284]);
     await page.evaluate(() => reader.indicatorDragCleanup());
     assert.equal(await page.evaluate(() => reader.shadowRoot.querySelector('#vvradio-drag-surface')), null);
     assert.deepEqual(errors, []);
