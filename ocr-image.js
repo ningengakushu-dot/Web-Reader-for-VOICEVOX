@@ -1621,35 +1621,62 @@ function findClosedGrid(mask, width, height, background, evidence) {
         return lines.filter(line => line.hi - line.lo <= OCR_RULE_MAX_THICKNESS_PX + 1);
     };
     const rows = rules(true, width * 0.55);
-    if (rows.length < 3 || rows.length > 13) return null;
-    const top = rows[0].lo, bottom = rows.at(-1).hi;
+    if (!rows.length || rows.length > 13) return null;
+    const span = rows.at(-1).hi - rows[0].lo;
+    const cols = rules(false, rows.length === 1 ? height * 0.9 : Math.max(height * 0.4, span * 0.9));
+    if (cols.length < 2 || cols.length > 65) return null;
+
+    // 範囲の四辺は罫線の直前にも直後にも来る。直交する線の端が
+    // 揃う場合だけ、その共通区間を使い、選択の外には広げない。
+    const aligned = lines => lines.every(line =>
+        Math.abs(line.start - lines[0].start) <= 3 && Math.abs(line.end - lines[0].end) <= 3);
+    if (!aligned(rows) || !aligned(cols)) return null;
+    const top = cols[0].start, bottom = cols[0].end;
+    const left = rows[0].start, right = rows[0].end;
     if (bottom - top < height * 0.45) return null;
-    const cols = rules(false, (bottom - top) * 0.9);
-    // 片側の外枠が開いていても、全横線の端と列間の線が揃い、
-    // 全区画に文字があれば、横線の端を幅ゼロの外枠として検査できる。
-    if (cols.length >= 2 && cols.length * (rows.length - 1) <= 64
-        && cols.every(c => Math.abs(c.start - top) <= 3 && Math.abs(c.end - bottom) <= 3)
-        && rows.every(r => Math.abs(r.start - rows[0].start) <= 3 && Math.abs(r.end - rows[0].end) <= 3)) {
-        const edges = cols.map(c => c.lo);
-        const first = rows[0].start, last = rows[0].end;
-        if (Math.abs(cols[0].lo - first) <= 3 && last - cols.at(-1).hi >= 20) edges.push(last);
-        else if (Math.abs(cols.at(-1).hi - last) <= 3 && cols[0].lo - first >= 20) edges.unshift(first);
-        if (edges.length > cols.length && rows.slice(1).every((row, i) =>
-            edges.slice(1).every((x, j) => x - edges[j] >= 20 &&
-                gridTextBands(mask, width, edges[j] + 3, rows[i].hi, x - 2, row.lo)
-                    .some(b => b.y1 - b.y0 >= 6)))) {
-            if (evidence) evidence.openTable = true;
-            const boundary = { start: top, end: bottom };
-            if (edges[0] === first && first < cols[0].lo - 3) cols.unshift({ ...boundary, lo: first, hi: first });
-            else cols.push({ ...boundary, lo: last, hi: last });
+    let open = false;
+    function complete(lines, start, end, size, min, horizontal) {
+        const first = lines[0], last = lines.at(-1);
+        if (first.lo < start - 3 || last.hi > end + 3) return false;
+        // 隣の区画に少し入った場合、直交する罫線だけが続く空白と
+        // 文字のある区画を区別する。途中で切れた罫線は外枠として補わない。
+        const crossing = horizontal ? cols : rows;
+        function edge(a, b, atStart) {
+            if (b - a <= 3) return true;
+            const lo = horizontal ? left : top, hi = horizontal ? right : bottom;
+            let ink = false;
+            for (let i = a; i < b; i++) {
+                let count = 0;
+                for (let j = lo; j < hi; j++) {
+                    if (!mask[horizontal ? i * width + j : j * width + i]) continue;
+                    count++;
+                    if (!ink && !crossing.some(c => j >= c.lo - 1 && j <= c.hi)) ink = true;
+                }
+                if (i === (atStart ? a : b - 1) && count >= (hi - lo) * 0.9) return false;
+            }
+            if (!ink) return true;
+            if (b - a < min || (horizontal && (atStart ? a > 3 : size - b > 3))) return false;
+            if (atStart) lines.unshift({ lo: a, hi: a });
+            else lines.push({ lo: b, hi: b });
+            open = true;
+            return true;
         }
+        return edge(start, first.lo, true) && edge(last.hi, end, false);
     }
-    // セル数も認識用画像の上限（64文字行）に合わせ、実際の行数と面積は合成前に検査する。
-    if (cols.length < 3 || (cols.length - 1) * (rows.length - 1) > 64) return null;
-    const left = cols[0].lo, right = cols.at(-1).hi;
-    const spans = (lines, start, end) => lines.every(line =>
-        Math.abs(line.start - start) <= 3 && Math.abs(line.end - end) <= 3);
-    if (!spans(rows, left, right) || !spans(cols, top, bottom)) return null;
+    if (!complete(rows, top, bottom, height, 12, true)
+        || !complete(cols, left, right, width, 20, false)
+        || rows.length < 3 || rows.length > 13 || cols.length < 3
+        || (cols.length - 1) * (rows.length - 1) > 64) return null;
+
+    // 交点で片方の線が欠けても実線は表内。最終行の先の余白も含め、
+    // 表の左右に本文がある場合は表だけを返してはいけない。
+    const outerLeft = Math.min(left, cols[0].lo);
+    const outerRight = Math.max(right, cols.at(-1).hi);
+    for (let y = top; y < bottom; y++) {
+        if (rows.some(row => row.lo <= y && y < row.hi)) continue;
+        if (mask.subarray(y * width, y * width + outerLeft).includes(1)
+            || mask.subarray(y * width + outerRight, (y + 1) * width).includes(1)) return null;
+    }
 
     // 色付きの見出しだけ縦罫線の縁が1画素太くなり、縦棒として読まれた。
     // セルの上下を完全につなぐ場合だけ、その縁を文字領域から外す。
@@ -1667,19 +1694,17 @@ function findClosedGrid(mask, width, height, background, evidence) {
         // 罫線の外縁に残るアンチエイリアスは独立した文字行ではない。
         if (bands[0]?.y1 <= y0 + 2) bands.shift();
         if (bands.at(-1)?.y0 >= y1 - 2) bands.pop();
+        // 選択の端で表題の末尾の数画素だけが入ると、行高不足で表全体が棄却される。
+        if (!cell && bands[0]?.y0 === 0 && bands[0].y1 < 6) bands.shift();
+        if (!cell && bands.at(-1)?.y1 === height && bands.at(-1).y0 > height - 6) bands.pop();
         if (!bands.length) return;
         if (cell && bands.length >= 2 && y1 - y0 >= 32) multiline = true;
         boxes.push({ cell, bands });
     }
-    add(0, 0, width, top, false);
+    add(0, 0, width, Math.min(top, rows[0].lo), false);
     for (let r = 1; r < rows.length; r++) {
         const y0 = rows[r - 1].hi, y1 = rows[r].lo;
         if (y1 - y0 < 12) return null;
-        // 選択範囲の左右に別の本文があると、表だけに置き換えると欠落する。
-        for (let y = y0; y < y1; y++) {
-            if (mask.subarray(y * width, y * width + left).includes(1)
-                || mask.subarray(y * width + right, (y + 1) * width).includes(1)) return null;
-        }
         for (let c = 1; c < cols.length; c++) {
             const x0 = cols[c - 1].hi, x1 = cols[c].lo;
             if (x1 - x0 < 20) return null;
@@ -1688,6 +1713,13 @@ function findClosedGrid(mask, width, height, background, evidence) {
             add(start, y0, end, y1, true);
         }
     }
-    add(0, bottom, width, height, false);
-    return multiline && boxes.filter(box => box.cell).length >= 4 ? { boxes, background } : null;
+    const cells = boxes.filter(box => box.cell);
+    const filled = cells.length === (cols.length - 1) * (rows.length - 1)
+        && cells.every(box => box.bands.some(b => b.y1 - b.y0 >= 6));
+    if (open && !filled) return null;
+    if (open && evidence) evidence.openTable = true;
+    add(0, Math.max(bottom, rows.at(-1).hi), width, height, false);
+    // 見出しを含めず選択すると折り返しが一つもないことがある。
+    // その場合は全区画に文字があり、少なくとも一方向に3区画あることを求める。
+    return (multiline && cells.length >= 4) || (filled && cells.length >= 6) ? { boxes, background } : null;
 }
