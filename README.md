@@ -54,7 +54,7 @@ Chromeツールバーの拡張機能アイコンを右クリックし、「オ�
 
 ## 開発とライセンス
 
-ソースコードから試す場合は、`chrome://extensions/`でデベロッパーモードをオンにし、「パッケージ化されていない拡張機能を読み込む」でこのフォルダを選びます。[開発ガイド](CONTRIBUTING.md) · [OCRの検証記録](docs/OCR-ACCURACY.md)
+ソースコードから試す場合は、`chrome://extensions/`でデベロッパーモードをオンにし、「パッケージ化されていない拡張機能を読み込む」でこのフォルダを選びます。[開発ガイド](CONTRIBUTING.md) · [アーキテクチャ](docs/ARCHITECTURE.md) · [OCRの検証記録](docs/OCR-ACCURACY.md) · [読み上げ精度の根本改善記録](docs/READING-ACCURACY-IMPROVEMENT-2026.md)
 
 ソースコードはMIT、同梱のOCRエンジンと日本語学習データはApache License 2.0です。[MIT License](LICENSE) · [Apache License 2.0](LICENSE-APACHE-2.0) · [同梱物の詳細](vendor/tesseract/LICENSE-NOTICE.md)
 

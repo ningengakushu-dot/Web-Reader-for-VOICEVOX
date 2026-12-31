@@ -86,7 +86,7 @@ function request() {
     await nextTurn();
     assert.deepEqual(loadedScripts, [
         'vendor/tesseract/tesseract.min.js', 'tesseract-cache-config.js',
-        'tesseract-cache-config.js', 'ocr-image.js', 'ocr-refine.js', 'ocr-common.js'
+        'tesseract-cache-config.js', 'ocr-image.js', 'ocr-layout.js', 'ocr-refine.js', 'ocr-common.js'
     ], '先読み・認識間で読み込みを共有し、失敗したスクリプトから依存順に再試行する');
     assert.equal(workerPools, 1);
     console.log('offscreen OCR queue limit and lazy loading: PASSED');

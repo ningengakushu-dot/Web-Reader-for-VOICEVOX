@@ -4,6 +4,120 @@
     if (!content || content.reuseExisting) return;
 
 content.parts.reading = {
+    // 通常テキスト選択の Range から読み上げ文字列を抽出する。
+    // window.getSelection().toString() は <ruby> の <rt>（読み仮名）を本文と二重出力し、
+    // HTML 表のセル間をタブ文字（後段で半角スペース1個）で連結してしまうため、
+    // 生 DOM 上で Range を走査して <rt>/<rp>・非表示要素を除外し、ブロック/セル境界に \n を残す。
+    extractSelectionRangeText(range) {
+        if (!range || !range.commonAncestorContainer || typeof document.createTreeWalker !== "function") {
+            return "";
+        }
+        const SKIP_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "RT", "RP"]);
+        const BLOCK_TAGS = new Set([
+            "P", "DIV", "SECTION", "ARTICLE", "ASIDE", "HEADER", "FOOTER", "MAIN", "NAV",
+            "H1", "H2", "H3", "H4", "H5", "H6", "LI", "TD", "TH", "TR", "DT", "DD",
+            "BLOCKQUOTE", "PRE", "FIGCAPTION", "FIGURE", "UL", "OL", "DL", "TABLE", "HR"
+        ]);
+        const INLINE_DISPLAYS = new Set([
+            "inline", "inline-block", "inline-flex", "inline-grid", "inline-table",
+            "contents", "ruby", "ruby-base", "ruby-text", "ruby-base-container", "ruby-text-container"
+        ]);
+        const styleCache = new Map();
+        const getStyle = (el) => {
+            let st = styleCache.get(el);
+            if (st === undefined) {
+                st = typeof window.getComputedStyle === "function" ? window.getComputedStyle(el) : null;
+                styleCache.set(el, st);
+            }
+            return st;
+        };
+        const isSkippedElement = (el) => {
+            for (let cur = el; cur && cur.nodeType === 1; cur = cur.parentElement) {
+                const tag = String(cur.tagName || "").toUpperCase();
+                if (SKIP_TAGS.has(tag)) return true;
+                if (cur.getAttribute?.("aria-hidden") === "true" && tag !== "BR") return true;
+                const st = getStyle(cur);
+                if (st) {
+                    if (st.display === "none" || st.visibility === "hidden" || Number(st.opacity) <= 0.05) return true;
+                    if (st.userSelect === "none" || st.webkitUserSelect === "none") return true;
+                }
+            }
+            return false;
+        };
+        const blockOf = (textNode) => {
+            for (let cur = textNode.parentElement; cur && cur.nodeType === 1; cur = cur.parentElement) {
+                const tag = String(cur.tagName || "").toUpperCase();
+                if (BLOCK_TAGS.has(tag)) return cur;
+                const disp = getStyle(cur)?.display;
+                if (disp && disp !== "none" && !INLINE_DISPLAYS.has(disp)) return cur;
+            }
+            return null;
+        };
+
+        const root = range.commonAncestorContainer;
+        // 単一テキストノード内の選択
+        if (root.nodeType === 3) {
+            if (root.parentElement && isSkippedElement(root.parentElement)) return "";
+            return String(root.nodeValue || "").slice(range.startOffset, range.endOffset).trim();
+        }
+
+        const showMask = (globalThis.NodeFilter?.SHOW_TEXT ?? 4) | (globalThis.NodeFilter?.SHOW_ELEMENT ?? 1);
+        const walker = document.createTreeWalker(root, showMask);
+        const parts = [];
+        let prevBlock = null;
+        let pendingBreak = false;
+
+        let node = walker.nextNode();
+        while (node) {
+            let intersects = false;
+            try { intersects = range.intersectsNode(node); } catch { intersects = false; }
+            if (!intersects) {
+                node = walker.nextNode();
+                continue;
+            }
+            if (node.nodeType === 1) {
+                if (String(node.tagName || "").toUpperCase() === "BR") {
+                    const st = getStyle(node);
+                    if (!st || st.display !== "none") pendingBreak = true;
+                }
+                node = walker.nextNode();
+                continue;
+            }
+            const parent = node.parentElement;
+            if (!parent || isSkippedElement(parent)) {
+                node = walker.nextNode();
+                continue;
+            }
+            let raw = String(node.nodeValue || "");
+            if (node === range.startContainer && node === range.endContainer) {
+                raw = raw.slice(range.startOffset, range.endOffset);
+            } else if (node === range.startContainer) {
+                raw = raw.slice(range.startOffset);
+            } else if (node === range.endContainer) {
+                raw = raw.slice(0, range.endOffset);
+            }
+            const pre = /^pre/.test(getStyle(parent)?.whiteSpace || "");
+            const text = pre ? raw : raw.replace(/\s+/g, " ");
+            if (text.trim()) {
+                const blk = blockOf(node);
+                if (parts.length && (pendingBreak || blk !== prevBlock)) parts.push("\n");
+                parts.push(text);
+                prevBlock = blk;
+                pendingBreak = false;
+            } else if (text && parts.length && !pendingBreak && blockOf(node) === prevBlock
+                && !/\s$/.test(parts[parts.length - 1])) {
+                // 同一ブロック内のインライン要素間に挟まれた空白テキストノード（例: <span>Hello</span> <span>world</span>）を保持
+                parts.push(" ");
+            }
+            node = walker.nextNode();
+        }
+        return parts.join("")
+            .replace(/([\u3000-\u9FFF\uF900-\uFAFF\uFF66-\uFF9F]) +(?=[\u3000-\u9FFF\uF900-\uFAFF\uFF66-\uFF9F])/g, "$1")
+            .replace(/[ \t]*\n[ \t]*/g, "\n")
+            .replace(/\n{2,}/g, "\n")
+            .trim();
+    },
+
     // 選択中のテキストを取得する
     // input/textarea 内の選択（window.getSelection() では取得できない）にも対応する
     getSelectedText() {
@@ -21,7 +135,21 @@ content.parts.reading = {
                 // selection 非対応の input でのアクセス例外は無視し、通常の選択取得にフォールバック
             }
         }
-        return window.getSelection().toString().trim();
+        const selection = window.getSelection();
+        if (!selection) return "";
+        if (selection.rangeCount > 0 && typeof selection.getRangeAt === "function") {
+            const chunks = [];
+            for (let i = 0; i < selection.rangeCount; i++) {
+                try {
+                    const part = this.extractSelectionRangeText(selection.getRangeAt(i));
+                    if (part) chunks.push(part);
+                } catch {
+                    // Shadow DOM 等の特殊な選択範囲は既定の toString() に任せる
+                }
+            }
+            if (chunks.length) return chunks.join("\n").trim();
+        }
+        return selection.toString().trim();
     },
 
     // キー割り当てと解除はChromeに任せる。固定キーをページ側で横取りしない。

@@ -12,7 +12,8 @@ const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '..', 'dom-text.js'), 'utf8')
     .replace('globalThis.VVRadioDomText = { collectRegionText, DOM_TEXT_MIN_CHARS };',
         'globalThis.VVRadioDomText = { collectRegionText, DOM_TEXT_MIN_CHARS,'
-        + ' blockAncestorOf, joinTextUnits, createWorkContext, addMediaUnit, mixedRegion };');
+        + ' blockAncestorOf, joinTextUnits, createWorkContext, addMediaUnit, mixedRegion,'
+        + ' paintsBackground, clipRectsByAncestorOverflow, isCharRectSelected, collectFromSvgElement };');
 
 const context = vm.createContext({
     globalThis: null, console, setTimeout, clearTimeout, Map, Set, RegExp, Math, Date,
@@ -160,6 +161,102 @@ function makeTree(spec) {
     assert.deepEqual(Array.from(plan.parts), ['本文です。', '次の説明です。']);
     assert.deepEqual({ ...plan.images[0].rect }, { x: 10, y: 80, width: 160, height: 120 });
     assert.equal(api.mixedRegion([{ text: '本文のみ' }]), undefined);
+}
+
+// --- 表の隣接セルにある連続同一4文字以上文言は重複見出しと誤認して消さない ---
+{
+    const td1 = { tagName: 'TD' }, td2 = { tagName: 'TD' }, td3 = { tagName: 'TD' };
+    const units = [
+        { text: '48万円', block: td1, rect: { left: 100, top: 10, right: 160, bottom: 30, width: 60, height: 20 } },
+        { text: '48万円', block: td2, rect: { left: 170, top: 10, right: 230, bottom: 30, width: 60, height: 20 } },
+        { text: '48万円', block: td3, rect: { left: 240, top: 10, right: 300, bottom: 30, width: 60, height: 20 } }
+    ];
+    assert.equal(api.joinTextUnits(units), '48万円\n48万円\n48万円',
+        '視覚的に別位置にある別セルの同一金額を消さない');
+    // 同じ位置に二重配置された見出し（視覚矩形が重なる）は従来通り1回に畳む
+    const overlay = [
+        { text: '見出しタイトル', block: {}, rect: { left: 10, top: 10, right: 120, bottom: 30, width: 110, height: 20 } },
+        { text: '見出しタイトル', block: {}, rect: { left: 10, top: 10, right: 120, bottom: 30, width: 110, height: 20 } }
+    ];
+    assert.equal(api.joinTextUnits(overlay), '見出しタイトル', '重なり合う二重見出しは1回だけ読む');
+}
+
+// --- paintsBackground: 非表示オーバーレイ（opacity:0 / visibility:hidden）を遮蔽物と誤認しない ---
+{
+    const ctx = api.createWorkContext();
+    const doc = { defaultView: { getComputedStyle: (el) => el.__style } };
+    const hiddenMenu = {
+        nodeType: 1, tagName: 'DIV', ownerDocument: doc, parentElement: null,
+        __style: { display: 'block', visibility: 'visible', opacity: '0', backgroundColor: 'rgb(255, 255, 255)' },
+        checkVisibility: () => false
+    };
+    const visibleModal = {
+        nodeType: 1, tagName: 'DIV', ownerDocument: doc, parentElement: null,
+        __style: { display: 'block', visibility: 'visible', opacity: '1', backgroundColor: 'oklch(0.95 0.02 200)' },
+        checkVisibility: () => true
+    };
+    assert.equal(api.paintsBackground(hiddenMenu, ctx), false, '閉じた透明メニューは裏の本文を隠さない');
+    assert.equal(api.paintsBackground(visibleModal, ctx), true, 'CSS Color 4 (oklch) の可視背景は遮蔽物として扱う');
+}
+
+// --- clipRectsByAncestorOverflow: HTML/BODY のスクロール後負座標で本文を全滅させない ---
+{
+    const ctx = api.createWorkContext();
+    const html = {
+        nodeType: 1, tagName: 'HTML', parentElement: null,
+        __style: { overflow: 'scroll', overflowX: 'visible', overflowY: 'scroll' },
+        getBoundingClientRect: () => ({ left: 0, top: -977, right: 1280, bottom: -117, width: 1280, height: 860 })
+    };
+    const body = {
+        nodeType: 1, tagName: 'BODY', parentElement: html,
+        __style: { overflow: 'visible', overflowX: 'visible', overflowY: 'visible' },
+        getBoundingClientRect: () => ({ left: 0, top: -977, right: 1280, bottom: 2000, width: 1280, height: 2977 })
+    };
+    const td = {
+        nodeType: 1, tagName: 'TD', parentElement: body,
+        __style: { overflow: 'visible', overflowX: 'visible', overflowY: 'visible' }
+    };
+    const doc = { documentElement: html, body, defaultView: { getComputedStyle: (el) => el.__style } };
+    html.ownerDocument = body.ownerDocument = td.ownerDocument = doc;
+    const line = [{ left: 30, top: 100, right: 200, bottom: 120, width: 170, height: 20 }];
+    const clipped = api.clipRectsByAncestorOverflow(line, td, null, ctx);
+    assert.equal(clipped.length, 1, 'html の overflow-y:scroll の負座標で可視本文を切らない');
+}
+
+// --- isCharRectSelected: 左端ジャスト選択の細い先頭文字（1, I 等）を落とさず、隣接行は混ぜない ---
+{
+    const sel = { left: 100, top: 50, right: 300, bottom: 72 };
+    const leadingOne = { left: 98.5, right: 103.5, top: 52, bottom: 70 };
+    const outsidePrev = { left: 85, right: 94, top: 52, bottom: 70 };
+    const grazedAbove = { left: 120, right: 136, top: 32, bottom: 52 };
+    assert.equal(api.isCharRectSelected(leadingOne, sel), true, '境界に2px以内で接する細い先頭文字を救う');
+    assert.equal(api.isCharRectSelected(outsidePrev, sel), false, '選択枠の外側の文字は拾わない');
+    assert.equal(api.isCharRectSelected(grazedAbove, sel), false, '上端に数pxだけ掠った別行は拾わない');
+}
+
+// --- collectFromSvgElement: DOM順が逆転したインラインSVG要素を視覚座標順で抽出する ---
+{
+    const ctx = api.createWorkContext();
+    const doc = { defaultView: { getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }) } };
+    const mk = (text, left, top, width, height) => ({
+        textContent: text, ownerDocument: doc,
+        getBoundingClientRect: () => ({ left, top, right: left + width, bottom: top + height, width, height })
+    });
+    // DOM順はエッジラベル(Yes/No)が先、ノード(Start/Check/End)が後ろのMermaid型配置
+    const svg = {
+        querySelectorAll: () => [
+            mk('Yes', 240, 20, 30, 18),
+            mk('No', 240, 90, 30, 18),
+            mk('Write a draft', 10, 50, 100, 20),
+            mk('Approved?', 130, 50, 80, 20),
+            mk('Publish', 300, 20, 60, 20),
+            mk('Revise', 300, 90, 60, 20)
+        ]
+    };
+    const out = { units: [], textArea: 0 };
+    const sel = { left: 0, top: 0, right: 400, bottom: 150, width: 400, height: 150 };
+    assert.equal(api.collectFromSvgElement(svg, sel, 60000, sel, null, out, ctx), true);
+    assert.deepEqual(out.units.map(u => u.text), ['Yes', 'Publish', 'Write a draft', 'Approved?', 'No', 'Revise']);
 }
 
 console.log('dom-text-blocks: ok');

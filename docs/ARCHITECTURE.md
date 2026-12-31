@@ -10,7 +10,7 @@
 | Content Script | `content-guard.js` → `dom-text.js` → `content-common.js` → `content-indicator.js` → `content-reading.js` → `content-notice.js` → `content-ocr.js` → `content-entry.js` | 選択テキスト・範囲抽出、ページ内 UI、ユーザー操作受付、再注入時のライフサイクル管理 |
 | Offscreen | `constants.js` → `validation-utils.js` → `offscreen-security.js` → `offscreen-entry.js` → `offscreen-ocr.js` → `offscreen-streaming.js` → `offscreen-audio.js` | 音声合成キュー・再生、OCR 実行、高コスト処理の入力境界 |
 | 設定画面 | `constants.js` → `runtime-messaging.js` → `options.js` | 設定の復元・検証・保存、キャラクター取得、アイコン設定 |
-| 画面 OCR 画面 | OCR モジュール → `runtime-messaging.js` → `capture.js` | キャプチャ表示、範囲選択、OCR、認識結果の読み上げ |
+| 画面 OCR 画面 | `ocr-image.js` → `ocr-layout.js` → `ocr-refine.js` → `ocr-common.js` → `runtime-messaging.js` → `capture.js` | キャプチャ表示、範囲選択、汎用レイアウト解析・OCR、認識結果の読み上げ |
 
 読み込み順は依存関係そのものなので、ファイル分割時に単なる並び替えを行わない。拡張機能ページについては CI が参照ファイルの存在とトップレベル宣言の衝突を検査する。
 
@@ -50,7 +50,7 @@ Offscreen は音声要求を受け取ると寿命監視用のポートを開く�
 ## Offscreen の責務分割
 
 - `offscreen-entry.js`: 共有状態の初期化と background からのメッセージ受付。
-- `offscreen-ocr.js` は同梱の OCR コードを必要時に読み込み、要求を直列化し、進捗とワーカー寿命を管理する。
+- `offscreen-ocr.js` は同梱の OCR コード（`vendor/tesseract/tesseract.min.js` → `tesseract-cache-config.js` → `ocr-image.js` → `ocr-layout.js` → `ocr-refine.js` → `ocr-common.js`）を必要時に読み込み、要求を直列化し、進捗とワーカー寿命を管理する。
 - `offscreen-streaming.js` は対応機能の判定、PCM の検証と再生、取り消し、通常方式への切り替えを担当する。
 - `offscreen-audio.js`: 合成キュー、先読み、VOICEVOX API、再生、停止、世代トークンによる stale 処理破棄。
 
@@ -68,7 +68,9 @@ Offscreen は音声要求を受け取ると寿命監視用のポートを開く�
 
 ## 高リスク領域
 
-`ocr-image.js`、`ocr-refine.js`、`ocr-common.js` は画像前処理・候補選択・縦横判定・認識結果整形が実測で積み上げられている。関数の統合、閾値の共通化、処理順変更はコード量が減っても精度回帰を起こし得るため、通常の構造整理から除外する。
+`ocr-image.js`、`ocr-layout.js`、`ocr-refine.js`、`ocr-common.js` は画像前処理・汎用レイアウト解析・候補選択・縦横判定・認識結果整形が実測で積み上げられている。関数の統合、閾値の共通化、処理順変更はコード量が減っても精度回帰を起こし得るため、通常の構造整理から除外する。
+
+- `ocr-layout.js`: 色背景混在表・薄罫線/結合セル表・完全貫通ガターの複数カラム・点線リーダー目次・色ノード/棒グラフ/アイコン凡例/枠線図解の汎用構造抽出と、RGB原本からの局所色差・自動極性反転バッチ認識、縦書き中90度回転英数字の局所復元を担当する。通常の単一白黒本文・縦書き小説では `null` を返し既存の標準経路を維持する。`offscreen-ocr.js` の遅延読み込み一覧（`OFFSCREEN_OCR_SCRIPTS`）、`capture.html`、`tools/pack.ps1` で `ocr-image.js` と `ocr-refine.js` の間に配置する。
 
 Content Script は物理分割後も、再注入時の stale instance 置換、bfcache 復帰、パスワード入力除外、OCR 範囲選択中の window リスナー解放、`regionReadGeneration` による古い非同期結果の破棄を1つのインスタンス寿命で管理する。この状態を「さらに小さくする」目的だけで複数のオブジェクト寿命へ分散しない。`tests/content-lifecycle.test.js`、`tests/content-privacy.test.js`、`tests/context-invalidation.test.js` がこの境界を固定する。
 
@@ -84,7 +86,8 @@ Content Script は物理分割後も、再注入時の stale instance 置換、b
 - 設定画面: `tests/options-safety.test.js`
 - アイコンドラッグ: `tests/indicator-drag.test.js`。別オリジンiframe越しのChrome確認は `node tools/test-indicator-drag-browser.mjs`（`tools/ocr-e2e` の依存を使用、`OCR_CHROMIUM` で実行ファイルを指定）。捕捉・透明なドラッグ面・文書監視は `indicatorDragCleanup` を通じて `deactivate` で一括解放する。
 - Runtime Messaging: `tests/runtime-messaging.test.js`
-- OCR: `tests/ocr-*.test.js` と `tools/ocr-*`、精度根拠は `docs/OCR-ACCURACY.md`
+- DOM 範囲抽出・ブロック分割: `tests/dom-text-blocks.test.js`
+- OCR: `tests/ocr-*.test.js`（汎用レイアウト解析は `tests/ocr-layout.test.js`）と `tools/ocr-*`、汎用実ページ自動評価基盤は [`tools/reading-eval/README.md`](../tools/reading-eval/README.md)、精度根拠は [`docs/OCR-ACCURACY.md`](OCR-ACCURACY.md) および [`docs/READING-ACCURACY-IMPROVEMENT-2026.md`](READING-ACCURACY-IMPROVEMENT-2026.md)
 
 ## パッケージと CI
 

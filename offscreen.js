@@ -125,6 +125,7 @@ const OFFSCREEN_OCR_SCRIPTS = [
     "vendor/tesseract/tesseract.min.js",
     "tesseract-cache-config.js",
     "ocr-image.js",
+    "ocr-layout.js",
     "ocr-refine.js",
     "ocr-common.js"
 ];
@@ -231,9 +232,36 @@ async function readMixedRegion(canvas, selection, scale, mixed, getOcrWorker) {
                 continue;
             }
         }
-        if (mixed.gridOnly) return null;
+        if (mixed.gridOnly) {
+            if (typeof findUniversalOcrLayout === "function") {
+                const univ = findUniversalOcrLayout(crop);
+                if (univ && (univ.kind === "table" || univ.kind === "table-single-row")) {
+                    worker ??= await getOcrWorker("jpn");
+                    budget ??= createIllustrationBudget();
+                    const res = await recognizeUniversalOcrLayout(univ, crop, worker, budget);
+                    if (res?.cells?.length) {
+                        labels[i] = gridSpeechText(res.cells);
+                        continue;
+                    }
+                }
+            }
+            return null;
+        }
         const layout = findOcrIllustrationLayout(crop);
-        if (!layout?.panels?.length && !layout?.callouts) continue;
+        if (!layout?.panels?.length && !layout?.callouts) {
+            if (typeof findUniversalOcrLayout === "function") {
+                const univ = findUniversalOcrLayout(crop);
+                if (univ) {
+                    worker ??= await getOcrWorker("jpn");
+                    budget ??= createIllustrationBudget();
+                    const res = await recognizeUniversalOcrLayout(univ, crop, worker, budget);
+                    if (res?.cells?.length) {
+                        labels[i] = gridSpeechText(res.cells);
+                    }
+                }
+            }
+            continue;
+        }
         worker ??= await getOcrWorker("jpn");
         budget ??= createIllustrationBudget();
         const grayscale = toGrayscale(crop);

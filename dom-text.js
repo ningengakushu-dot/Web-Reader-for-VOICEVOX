@@ -21,12 +21,20 @@ const DOM_TEXT_MIN_CHARS = 8;
 
 // 行矩形と選択矩形の重なりがこの割合以上なら、その行は丸ごと選択されたとみなす。
 // これ未満かつ極小でもない場合のみ、文字単位の切り出しを行う（コストを局所化する）。
-const DOM_TEXT_FULL_LINE_RATIO = 0.98;
+const DOM_TEXT_FULL_LINE_RATIO = 0.92;
 const DOM_TEXT_EMPTY_LINE_RATIO = 0.02;
 
-// 文字単位の切り出しを行う上限。これを超える長さのテキストノードが境界に
-// かかった場合は、行単位の判定（重なり50%以上なら採用）で妥協する。
+// 選択枠ぎりぎりのジャスト選択でサブピクセル誤差・負のサイドベアリングによる
+// 先頭・末尾文字（1, I, A, B, 「 等）の脱落を防ぐ微小許容（CSS px）。
+const DOM_TEXT_EDGE_TOLERANCE_PX = 2;
+
+// 文字単位の線形切り出しを行う上限。これを超える長大テキストノードでも
+// 行単位丸投げにせず二分探索で境界行だけを O(log N) で正確クリップする。
 const DOM_TEXT_CHAR_CLIP_MAX = 600;
+
+// 小さいインライン装飾アイコン（箇条書き横の記号画像・SVGアイコン等）は
+// 「文字を読ませたい図版」ではないため、不透明メディア面積に計上しない。
+const DOM_TEXT_ICON_MAX_PX = 32;
 
 // クロスオリジンiframeが選択範囲のこの割合以上を占める場合、
 // 中身を読めないためTier 0を諦めてOCRへ回す。
@@ -157,10 +165,15 @@ function isVisuallyHiddenText(el, context) {
     return false;
 }
 
+// 要素のタグ名を常に大文字で得る（HTML文書内の SVG 要素は小文字 "svg" を返すため）。
+function upperTag(el) {
+    return el && el.tagName ? String(el.tagName).toUpperCase() : "";
+}
+
 // 要素が視覚的に存在しているか。スクリーンリーダーが読まないものは読まない。
 function isElementReadable(el, context) {
     if (!el || el.nodeType !== 1) return false;
-    if (DOM_TEXT_SKIP_TAGS.has(el.tagName)) return false;
+    if (DOM_TEXT_SKIP_TAGS.has(upperTag(el))) return false;
     // aria-hidden の配下は支援技術から隠されている＝読み上げ対象外
     if (typeof el.closest === "function" && el.closest('[aria-hidden="true"]')) return false;
     // checkVisibility は display:none / visibility:hidden / opacity:0 /
@@ -179,19 +192,54 @@ function isElementReadable(el, context) {
 
 // その要素が背景を塗っているか（＝後ろのものを実際に隠すか）。
 function paintsBackground(el, context) {
-    // 中身を描画する要素は無条件で隠すとみなす
-    if (el.tagName === "IFRAME" || el.tagName === "IMG" || el.tagName === "VIDEO"
-        || el.tagName === "CANVAS" || el.tagName === "OBJECT" || el.tagName === "EMBED") {
+    // 不可視のドロップダウンメニュー（opacity:0 / visibility:hidden / display:none 等）は
+    // 背景色指定があっても実際には後ろの本文を一切隠さない。
+    if (typeof el.checkVisibility === "function") {
+        if (!el.checkVisibility({
+            checkOpacity: true,
+            checkVisibilityCSS: true,
+            contentVisibilityAuto: true
+        })) {
+            return false;
+        }
+    } else {
+        for (let cur = el; cur && cur.nodeType === 1; cur = cur.parentElement) {
+            const st = cachedStyle(cur, context);
+            if (!st) break;
+            if (st.display === "none" || st.visibility === "hidden" || Number(st.opacity) <= 0.05) {
+                return false;
+            }
+        }
+    }
+    const tag = upperTag(el);
+    // 中身を描画する可視要素は無条件で隠すとみなす
+    if (tag === "IFRAME" || tag === "IMG" || tag === "VIDEO"
+        || tag === "CANVAS" || tag === "OBJECT" || tag === "EMBED") {
         return true;
     }
     const style = cachedStyle(el, context);
     if (!style) return true;
+    if (Number(style.opacity) <= 0.05) return false;
     if (style.backgroundImage && style.backgroundImage !== "none") return true;
-    const match = /^rgba?\(([^)]+)\)/.exec(style.backgroundColor || "");
-    if (!match) return false;
-    const parts = match[1].split(",").map((v) => parseFloat(v));
-    // rgb(...) は不透明、rgba(...) はアルファで判断する
-    return parts.length < 4 || parts[3] > 0.05;
+    const bg = (style.backgroundColor || "").trim();
+    if (!bg || bg === "transparent") return false;
+    const rgba = /^rgba?\(([^)]+)\)/.exec(bg);
+    if (rgba) {
+        const slash = rgba[1].split("/");
+        if (slash.length === 2) {
+            const a = slash[1].trim();
+            return (a.endsWith("%") ? parseFloat(a) / 100 : parseFloat(a)) > 0.05;
+        }
+        const parts = rgba[1].split(",").map((v) => parseFloat(v));
+        return parts.length < 4 || parts[3] > 0.05;
+    }
+    // CSS Color Level 4 (oklch / lab / lch / color(srgb ...) 等) の背景塗装にも対応
+    const slashAlpha = /\/\s*([0-9.]+%?)\s*\)$/.exec(bg);
+    if (slashAlpha) {
+        const raw = slashAlpha[1];
+        return (raw.endsWith("%") ? parseFloat(raw) / 100 : parseFloat(raw)) > 0.05;
+    }
+    return true;
 }
 
 // その座標でテキストが実際に見えているかを、重なり全体をたどって判定する。
@@ -338,15 +386,41 @@ function blockAncestorOf(node, context) {
 // 折りたたみ（max-height:0 + overflow:hidden）やカルーセルでは、画面に出ていない
 // 文字の行矩形が、はみ出した位置＝別の内容の上に重なって返ってくる。そのまま扱うと
 // 「画面に無い文章が読み上げられる」ことになるため、実際に見えている部分だけに絞る。
+//
+// ただし <html> / <body> は文書ルート（ビューポートそのもの）であり、height:100% +
+// overflow-y:scroll を持つページではスクロール後に getBoundingClientRect() が負の座標に
+// なる。ルートをクリッピング枠に含めるとスクロール後の本文が全滅するため必ず除外する。
+// また overflow-x / overflow-y は軸別に扱い、position:fixed は通常フローのクリップから抜ける。
 function clipRectsByAncestorOverflow(rects, el, offset, context) {
     // 同じ親を持つテキストノードが多数あるため、祖先の切り取り枠は覚えておく
     let boxes = context.clipBoxCache.get(el);
     if (!boxes) {
         boxes = [];
+        const doc = el?.ownerDocument;
         for (let node = el; node && node.nodeType === 1; node = node.parentElement) {
+            // 文書ルート (HTML / BODY) のボックスはビューポート自体であり、
+            // 選択範囲 sel もビューポート基準なのでルートでの切り取りは行わない。
+            if (node === doc?.documentElement || node === doc?.body
+                || upperTag(node) === "HTML" || upperTag(node) === "BODY") {
+                break;
+            }
             const style = cachedStyle(node, context);
-            if (style && style.overflow && style.overflow !== "visible") {
-                boxes.push(offsetRect(node.getBoundingClientRect(), offset));
+            if (style) {
+                const ox = style.overflowX || style.overflow || "visible";
+                const oy = style.overflowY || style.overflow || "visible";
+                const clipX = ox !== "visible";
+                const clipY = oy !== "visible";
+                if (clipX || clipY) {
+                    const r = offsetRect(node.getBoundingClientRect(), offset);
+                    boxes.push({
+                        left: clipX ? r.left : -Infinity,
+                        right: clipX ? r.right : Infinity,
+                        top: clipY ? r.top : -Infinity,
+                        bottom: clipY ? r.bottom : Infinity
+                    });
+                }
+                // position: fixed の包含ブロックはビューポート（祖先 overflow に切られない）
+                if (style.position === "fixed") break;
             }
         }
         context.clipBoxCache.set(el, boxes);
@@ -367,6 +441,57 @@ function clipRectsByAncestorOverflow(rects, el, offset, context) {
     return clipped;
 }
 
+// 1文字の矩形 r が選択矩形 sel に含まれるか。
+// 単純な中心点 (cx, cy) 判定では、左端ジャスト選択の細い文字（1, I, A, B, 「 等）が
+// サブピクセルや負のサイドベアリングで 1px 外れただけで脱落する。
+// 水平・垂直それぞれの重なり率（または微小許容 2px 以内）で判定することで、
+// 境界ジャストの文字を救いつつ、隣接行・隣接列の掠り混入を防ぐ。
+function isCharRectSelected(r, sel) {
+    const rw = r.right - r.left;
+    const rh = r.bottom - r.top;
+    if (rw <= 0 || rh <= 0) return false;
+    const ovX = Math.min(r.right, sel.right) - Math.max(r.left, sel.left);
+    const ovY = Math.min(r.bottom, sel.bottom) - Math.max(r.top, sel.top);
+    if (ovX <= 0 || ovY <= 0) return false;
+    if (ovY / rh < 0.45) return false;
+    if (ovX / rw >= 0.40) return true;
+    const cx = (r.left + r.right) / 2;
+    return cx >= sel.left - DOM_TEXT_EDGE_TOLERANCE_PX && cx <= sel.right + DOM_TEXT_EDGE_TOLERANCE_PX;
+}
+
+// 長大テキストノード（> DOM_TEXT_CHAR_CLIP_MAX）向けの O(log N) 二分探索文字切り出し。
+async function clipTextRangeBinary(node, value, lo, hi, sel, offset, range, context, parts) {
+    if (lo >= hi) return;
+    if (shouldYieldWork(context)) await yieldWork(context);
+    try {
+        range.setStart(node, lo);
+        range.setEnd(node, hi);
+    } catch {
+        return;
+    }
+    const b = offsetRect(range.getBoundingClientRect(), offset);
+    if (rectArea(b) <= 0) {
+        if (parts.length) parts.push(value.slice(lo, hi));
+        return;
+    }
+    if (rectIntersectionArea(b, sel) <= 0) return;
+    // 区間全体が選択枠（微小許容含む）に収まるなら丸ごと採用
+    if (b.left >= sel.left - DOM_TEXT_EDGE_TOLERANCE_PX
+        && b.right <= sel.right + DOM_TEXT_EDGE_TOLERANCE_PX
+        && b.top >= sel.top - DOM_TEXT_EDGE_TOLERANCE_PX
+        && b.bottom <= sel.bottom + DOM_TEXT_EDGE_TOLERANCE_PX) {
+        parts.push(value.slice(lo, hi));
+        return;
+    }
+    if (hi - lo === 1) {
+        if (isCharRectSelected(b, sel)) parts.push(value[lo]);
+        return;
+    }
+    const mid = (lo + hi) >> 1;
+    await clipTextRangeBinary(node, value, lo, mid, sel, offset, range, context, parts);
+    await clipTextRangeBinary(node, value, mid, hi, sel, offset, range, context, parts);
+}
+
 // テキストノードのうち、選択矩形に入っている部分だけを取り出す。
 // 行矩形との重なりで粗く判定し、境界にかかった行だけ文字単位で切り出す。
 async function clipTextNode(node, sel, offset, doc, context) {
@@ -378,8 +503,6 @@ async function clipTextNode(node, sel, offset, doc, context) {
     range.selectNodeContents(node);
     // 大半のテキストノードは選択範囲外にある。まず外接矩形1個だけで安全に
     // 粗判定し、範囲外なら行矩形配列・祖先スタイル・重なり判定を一切行わない。
-    // 行のどれかが選択範囲と交差するなら外接矩形も必ず交差するため、
-    // 採用対象を落とすことはない（隙間による偽陽性は後段の従来判定で除外する）。
     const bounds = offsetRect(range.getBoundingClientRect(), offset);
     if (rectArea(bounds) <= 0 || rectIntersectionArea(bounds, sel) <= 0) return empty;
     const rawRects = Array.from(range.getClientRects())
@@ -388,34 +511,42 @@ async function clipTextNode(node, sel, offset, doc, context) {
     if (!rawRects.length) return empty;
 
     // 祖先の overflow で切り取られて画面に出ていない部分を落とす。
-    // これをしないと、折りたたみやカルーセルの中の見えない文字が
-    // 別の内容の上に重なった矩形として拾われてしまう。
     const lineRects = clipRectsByAncestorOverflow(rawRects, node.parentElement, offset, context);
     if (!lineRects.length) return empty;
 
     let fullyInside = 0;
     let partial = false;
+    const overlappingRects = [];
     for (const r of lineRects) {
-        const ratio = rectIntersectionArea(r, sel) / rectArea(r);
-        if (ratio >= DOM_TEXT_FULL_LINE_RATIO) fullyInside++;
-        else if (ratio > DOM_TEXT_EMPTY_LINE_RATIO) partial = true;
+        const inter = rectIntersectionArea(r, sel);
+        if (inter <= 0) continue;
+        const ratio = inter / rectArea(r);
+        const withinTolerance = r.left >= sel.left - DOM_TEXT_EDGE_TOLERANCE_PX
+            && r.right <= sel.right + DOM_TEXT_EDGE_TOLERANCE_PX
+            && r.top >= sel.top - DOM_TEXT_EDGE_TOLERANCE_PX
+            && r.bottom <= sel.bottom + DOM_TEXT_EDGE_TOLERANCE_PX;
+        if (ratio >= DOM_TEXT_FULL_LINE_RATIO || withinTolerance) {
+            fullyInside++;
+            overlappingRects.push(r);
+        } else if (ratio > DOM_TEXT_EMPTY_LINE_RATIO) {
+            partial = true;
+            overlappingRects.push(r);
+        }
     }
 
     // 全ての行が完全に入っている → そのまま
-    if (fullyInside === lineRects.length) return { text: value, lineRects };
+    if (fullyInside === lineRects.length) return { text: value, lineRects: overlappingRects };
     // どの行も掠っていない → 対象外
     if (!fullyInside && !partial) return empty;
 
-    // 境界にかかっている。長すぎる場合は行単位の判定で妥協する
+    // 長大ノードでも二分探索で O(log N) 正確クリップする
     if (value.length > DOM_TEXT_CHAR_CLIP_MAX) {
-        let inside = 0;
-        for (const r of lineRects) {
-            if (rectIntersectionArea(r, sel) / rectArea(r) >= 0.5) inside++;
-        }
-        return inside >= lineRects.length / 2 ? { text: value, lineRects } : empty;
+        const parts = [];
+        await clipTextRangeBinary(node, value, 0, value.length, sel, offset, range, context, parts);
+        return { text: parts.join(""), lineRects: overlappingRects };
     }
 
-    // 文字単位で切り出す。文字の中心が選択範囲に入っているものだけを残す。
+    // 文字単位で切り出す。
     let out = "";
     for (let i = 0; i < value.length; i++) {
         if (i > 0 && i % DOM_TEXT_CHAR_YIELD_STEP === 0 && shouldYieldWork(context)) {
@@ -433,13 +564,11 @@ async function clipTextNode(node, sel, offset, doc, context) {
             if (out) out += value[i];
             continue;
         }
-        const cx = (r.left + r.right) / 2;
-        const cy = (r.top + r.bottom) / 2;
-        if (cx >= sel.left && cx <= sel.right && cy >= sel.top && cy <= sel.bottom) {
+        if (isCharRectSelected(r, sel)) {
             out += value[i];
         }
     }
-    return { text: out, lineRects };
+    return { text: out, lineRects: overlappingRects };
 }
 
 // 範囲読み上げでは表示された文字だけが対象。alt や aria-label は図の解説を
@@ -485,7 +614,94 @@ function mixedRegion(units) {
  * @param {object} context 抽出ごとのキャッシュと協調スケジューラ
  * @returns {Promise<boolean>} true ならこの要素の部分木をまとめて飛ばす
  */
+// インライン <svg> 内の <text> / <foreignObject> を視覚座標順（上→下、同一帯は左→右）で抽出する。
+// Mermaid・D3 等の図版SVGでは DOM 順がエッジラベル群→ノード群になり読み順が破綻するため、
+// 視覚座標で整列する。テキスト要素が無い純図形 SVG のみ従来の不透明メディア扱いとする。
+function collectFromSvgElement(svgEl, box, overlap, sel, offset, out, context) {
+    if (typeof svgEl.querySelectorAll !== "function") return false;
+    const candidates = svgEl.querySelectorAll("text, foreignObject");
+    if (!candidates.length) return false;
+    const items = [];
+    for (const el of candidates) {
+        if (el.closest?.('[aria-hidden="true"]')) continue;
+        const st = cachedStyle(el, context);
+        if (st && (st.display === "none" || st.visibility === "hidden" || Number(st.opacity) <= 0.05)) continue;
+        const r = offsetRect(el.getBoundingClientRect(), offset);
+        const area = rectArea(r);
+        if (area <= 0) continue;
+        const inter = rectIntersectionArea(r, sel);
+        if (inter / area < 0.35) continue;
+        let txt = "";
+        let useRect = r;
+        if (inter / area >= 0.9) {
+            txt = (el.textContent || "").replace(/\s+/g, " ").trim();
+        } else {
+            // 部分選択された SVG テキストは文字単位で選択矩形にクリップし、範囲外の混入を防ぐ
+            const doc = el.ownerDocument;
+            if (doc && typeof doc.createTreeWalker === "function" && typeof doc.createRange === "function") {
+                const tw = doc.createTreeWalker(el, globalThis.NodeFilter?.SHOW_TEXT ?? 4);
+                const clipped = [];
+                let tn = tw.nextNode();
+                while (tn) {
+                    const piece = clipTextNode(tn, sel, offset, doc.createRange(), false);
+                    if (piece && piece.text.trim()) {
+                        clipped.push(piece);
+                    }
+                    tn = tw.nextNode();
+                }
+                if (clipped.length) {
+                    txt = clipped.map(p => p.text).join("").replace(/\s+/g, " ").trim();
+                    useRect = {
+                        left: Math.min(...clipped.map(p => p.rect.left)),
+                        top: Math.min(...clipped.map(p => p.rect.top)),
+                        right: Math.max(...clipped.map(p => p.rect.right)),
+                        bottom: Math.max(...clipped.map(p => p.rect.bottom))
+                    };
+                }
+            } else {
+                // 文字クリップできない環境での部分重なりは全体丸読みせず OCR フォールバックへ譲る
+                return false;
+            }
+        }
+        if (!txt) continue;
+        items.push({ text: txt, rect: useRect, cx: (useRect.left + useRect.right) / 2, cy: (useRect.top + useRect.bottom) / 2 });
+    }
+    if (!items.length) return false;
+    // Y帯（高さの45%以上重なるか Y中心差<=14px）ごとに上→下、同一帯内は左→右へ整列
+    items.sort((a, b) => a.rect.top - b.rect.top || a.rect.left - b.rect.left);
+    const tiers = [];
+    for (const it of items) {
+        let placed = false;
+        for (const tier of tiers) {
+            const ovY = Math.min(tier.bottom, it.rect.bottom) - Math.max(tier.top, it.rect.top);
+            const minH = Math.min(tier.bottom - tier.top, it.rect.bottom - it.rect.top);
+            if (ovY >= Math.max(3, minH * 0.4) || Math.abs(it.cy - tier.cy) <= 14) {
+                tier.items.push(it);
+                tier.top = Math.min(tier.top, it.rect.top);
+                tier.bottom = Math.max(tier.bottom, it.rect.bottom);
+                placed = true;
+                break;
+            }
+        }
+        if (!placed) tiers.push({ top: it.rect.top, bottom: it.rect.bottom, cy: it.cy, items: [it] });
+    }
+    tiers.sort((a, b) => a.top - b.top);
+    const seen = new Set();
+    for (const tier of tiers) {
+        tier.items.sort((a, b) => a.rect.left - b.rect.left || a.rect.top - b.rect.top);
+        for (const it of tier.items) {
+            const dupKey = `${it.text}@${Math.round(it.rect.left / 4)},${Math.round(it.rect.top / 4)}`;
+            if (seen.has(dupKey)) continue;
+            seen.add(dupKey);
+            out.textArea += rectIntersectionArea(it.rect, sel);
+            out.units.push({ text: it.text, rect: it.rect, kind: "text", pre: false, block: {} });
+        }
+    }
+    return true;
+}
+
 async function collectFromMediaElement(el, sel, offset, out, win, context) {
+    const tag = upperTag(el);
     const box = offsetRect(el.getBoundingClientRect(), offset);
     const overlap = rectIntersectionArea(box, sel);
     // 手前が別の要素で塞がれている画像・フレームは、面積も位置も
@@ -493,7 +709,7 @@ async function collectFromMediaElement(el, sel, offset, out, win, context) {
     // 読み上げに混入するのを防ぐ（実機で報告された不具合の直接の原因）。
     if (overlap > 0 && !isBoxVisiblyOnTop(el, box, sel, offset, context)) return true;
 
-    if (el.tagName === "IFRAME") {
+    if (tag === "IFRAME") {
         if (overlap > 0) {
             let inner = null;
             try {
@@ -517,24 +733,40 @@ async function collectFromMediaElement(el, sel, offset, out, win, context) {
         return true;
     }
 
-    if (overlap > 0 && (el.tagName === "CANVAS" || el.tagName === "SVG" || el.tagName === "VIDEO")) {
-        // 中身が文字かどうかは分からないので、代替テキストの有無に関わらず
-        // 「文字として取り出せていない面積」として数える。
-        out.opaqueArea += overlap;
-        if (el.tagName === "CANVAS") addMediaUnit(out, box, sel);
+    if (tag === "SVG") {
+        if (overlap > 0) {
+            // 小さい装飾アイコンSVGは不透明メディア面積に計上せず素通りさせる
+            const isSmallIcon = box.width <= DOM_TEXT_ICON_MAX_PX && box.height <= DOM_TEXT_ICON_MAX_PX;
+            if (!isSmallIcon) {
+                const extractedSvg = collectFromSvgElement(el, box, overlap, sel, offset, out, context);
+                if (!extractedSvg) {
+                    out.opaqueArea += overlap;
+                    addMediaUnit(out, box, sel);
+                }
+            }
+        }
+        return true;
+    }
+
+    if (overlap > 0 && (tag === "CANVAS" || tag === "VIDEO")) {
+        const isSmallIcon = box.width <= DOM_TEXT_ICON_MAX_PX && box.height <= DOM_TEXT_ICON_MAX_PX;
+        if (!isSmallIcon) {
+            out.opaqueArea += overlap;
+            if (tag === "CANVAS") addMediaUnit(out, box, sel);
+        }
         return true;
     }
 
     // 「選択範囲にかからない部分木をまとめて飛ばす」最適化は入れない。
     // 親要素の矩形には、浮動要素や絶対配置の子孫が含まれないことがあり
     // （実測: Wikipedia の infobox が丸ごと落ちた）、安全に飛ばせないため。
-    if (el.tagName === "IMG" && overlap > 0) {
+    if (tag === "IMG" && overlap > 0) {
         if (isElementReadable(el, context)) {
-            // 代替テキストの有無に関わらず、画像は「文字として取り出せていない
-            // 面積」として数える。代替テキストがあっても、それが画像の中身を
-            // 表しているとは限らないため（広告バナー等）。
-            out.opaqueArea += overlap;
-            addMediaUnit(out, box, sel);
+            const isSmallIcon = box.width <= DOM_TEXT_ICON_MAX_PX && box.height <= DOM_TEXT_ICON_MAX_PX;
+            if (!isSmallIcon) {
+                out.opaqueArea += overlap;
+                addMediaUnit(out, box, sel);
+            }
         }
         return true;
     }
@@ -554,10 +786,10 @@ async function collectFromDocument(root, doc, sel, offset, out, context) {
     const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, {
         acceptNode(node) {
             if (node.nodeType === 1) {
-                if (DOM_TEXT_SKIP_TAGS.has(node.tagName)) {
-                    // iframe と canvas は「読めない領域」として面積だけ記録する
-                    if (node.tagName === "IFRAME" || node.tagName === "CANVAS"
-                        || node.tagName === "VIDEO" || node.tagName === "SVG") {
+                const tag = upperTag(node);
+                if (DOM_TEXT_SKIP_TAGS.has(tag)) {
+                    // iframe / canvas / video / svg は専用ハンドラで処理する
+                    if (tag === "IFRAME" || tag === "CANVAS" || tag === "VIDEO" || tag === "SVG") {
                         return NodeFilter.FILTER_ACCEPT;
                     }
                     return NodeFilter.FILTER_REJECT;
@@ -580,10 +812,11 @@ async function collectFromDocument(root, doc, sel, offset, out, context) {
 
         if (node.nodeType === 1) {
             const el = node;
+            const tag = upperTag(el);
 
             // <br> はテキストの祖先にならない。行末が選択矩形の外でも、
             // 前後の文字が選ばれたら改行を残す。aria-hidden でも行は分かれ、display:none は行を作らない。
-            if (el.tagName === "BR" && previousText && !previousText.breakAfter
+            if (tag === "BR" && previousText && !previousText.breakAfter
                 && el.getClientRects().length) {
                 previousText.breakAfter = true;
             }
@@ -595,8 +828,8 @@ async function collectFromDocument(root, doc, sel, offset, out, context) {
 
             // 矩形の取得はレイアウト計算を伴うため、必要な要素だけで行う。
             // 通常の要素は素通りさせ、テキストノード側の行矩形だけで判定する。
-            const isMedia = el.tagName === "IFRAME" || el.tagName === "IMG"
-                || el.tagName === "CANVAS" || el.tagName === "SVG" || el.tagName === "VIDEO";
+            const isMedia = tag === "IFRAME" || tag === "IMG"
+                || tag === "CANVAS" || tag === "SVG" || tag === "VIDEO";
             if (!isMedia) {
                 node = walker.nextNode();
                 continue;
@@ -698,39 +931,36 @@ function joinTextUnits(units) {
     const parts = [];
     let prevBlock = null;
     let prevKey = null;
+    let prevRect = null;
     let afterBreak = false;
     for (let i = 0; i < units.length; i++) {
         const unit = units[i];
-        // HTMLの字下げによる改行や連続空白は文章としての意味を持たないので潰す。
-        // 自動折り返しは区切らず、ブロック境界と明示改行を残す。
-        // ただし <pre>（white-space: pre*）では改行と桁揃えの空白が唯一の区切りで、
-        // 潰すと「氏名 部署 内線 佐藤 営業部 101 鈴木…」のように行も列も融合し、
-        // どの数値が誰のものか分からなくなる。改行と2つ以上の空白は切れ目として残す。
         const text = unit.pre
             ? unit.text.replace(/[^\S\n]{2,}/g, "\n").replace(/[^\S\n]+/g, " ")
             : unit.text.replace(/\s+/g, " ");
         if (!text.trim()) continue;
-        // 同じ文言が連続する場合は1回だけ読む。
-        // 支援技術向けに同じ見出しを重複して持つページで、二度読みになるのを防ぐ。
+        // 支援技術向けの二重配置見出し（同一ブロック内、または視覚矩形が重なる重複要素）だけを
+        // 1回に畳む。表の隣接セル（「48万円」「48万円」や「ミリ秒」「ミリ秒」）は
+        // 別のブロックかつ視覚矩形も離れているため正当な独立データとして保持する。
         const key = text.replace(/\s/g, "");
-        if (key.length >= 4 && key === prevKey) {
+        const curBlock = unit.block !== undefined ? unit.block : null;
+        const visuallyOverlaps = !!(unit.rect && prevRect
+            && rectArea(unit.rect) > 0 && rectArea(prevRect) > 0
+            && rectIntersectionArea(unit.rect, prevRect) / Math.min(rectArea(unit.rect), rectArea(prevRect)) >= 0.5);
+        if (key.length >= 4 && key === prevKey && (curBlock === prevBlock || visuallyOverlaps)) {
             if (unit.breakAfter) afterBreak = true;
             continue;
         }
         prevKey = key;
-        const startsBlock = !parts.length || afterBreak || unit.block !== prevBlock;
+        prevRect = unit.rect || null;
+        const startsBlock = !parts.length || afterBreak || curBlock !== prevBlock;
         afterBreak = unit.breakAfter;
         if (parts.length && startsBlock) parts.push("\n");
         parts.push(text);
-        prevBlock = unit.block !== undefined ? unit.block : null;
-        // 選択肢や箇条書きの記号のあとに「間」を入れる。
-        // 「ア」と本文が同じブロックに入っている作りだと、そのままでは
-        // 「アキーワード検索の…」と続けて読まれてしまう。
+        prevBlock = curBlock;
         if (startsBlock && isLabelUnit(text, unit, units[i + 1], prevBlock)) parts.push("\n");
     }
     return parts.join("")
-        // 日本語の文字どうしの間に入った空白は組版上の区切りでしかないため取り除く
-        // （読み上げでは不自然な間として現れてしまう）
         .replace(/([\u3000-\u9FFF\uF900-\uFAFF\uFF66-\uFF9F]) +(?=[\u3000-\u9FFF\uF900-\uFAFF\uFF66-\uFF9F])/g, "$1")
         .replace(/[ \t]*\n[ \t]*/g, "\n")
         .replace(/\n{2,}/g, "\n")
@@ -794,7 +1024,11 @@ async function collectRegionText(rect) {
     if (stats.foreignRatio >= DOM_TEXT_FOREIGN_FRAME_RATIO) {
         return { ok: false, text, chars, reason: "別オリジンのフレームが範囲の大半を占める", stats };
     }
-    if (chars < DOM_TEXT_MIN_CHARS) {
+    // 範囲内に画像・canvas・別オリジンフレームが無い純DOM選択（短い表セル・1単語等）は
+    // 1文字以上取れていれば強制OCRへ落とさず正確なDOM文字をそのまま使う。
+    const pureDomSelection = stats.opaqueRatio < 0.15 && stats.foreignRatio === 0;
+    const minRequiredChars = pureDomSelection ? 1 : DOM_TEXT_MIN_CHARS;
+    if (chars < minRequiredChars) {
         return { ok: false, text, chars, reason: "テキストが見つからない（画像・canvas等）", stats };
     }
     // 選択範囲の大半が画像で、文字はその周りに少しあるだけ（キャプションや

@@ -252,5 +252,53 @@ function createHarness({ voiceError } = {}) {
     assert.equal(noticeDelivery.tabId, 7);
     assert.equal(noticeDelivery.options.frameId, 0, '未選択通知は要求元タブのトップフレームだけへ返す');
     assert.equal(leaf.responses.length, 0, '選択文字列の転送は通常のGENERATE_VOICEだけを使う');
+
+    // Range走査による <ruby> の <rt>/<rp> 除外と HTML 表セル境界の改行保持
+    {
+        const rubyTest = createHarness();
+        const f = rubyTest.addFrame(0, { selected: '一人の下人げにんが' });
+        const mkEl = (tag, parent, style = {}) => ({
+            nodeType: 1, tagName: tag, parentElement: parent,
+            getAttribute: () => null, __style: { display: 'inline', visibility: 'visible', opacity: '1', ...style }
+        });
+        const mkTxt = (val, parent) => ({ nodeType: 3, nodeValue: val, parentElement: parent });
+        const p = mkEl('P', null, { display: 'block' });
+        const ruby = mkEl('RUBY', p, { display: 'ruby' });
+        const rb = mkEl('RB', ruby);
+        const rp1 = mkEl('RP', ruby);
+        const rt = mkEl('RT', ruby);
+        const rp2 = mkEl('RP', ruby);
+        const nodes = [
+            mkTxt('一人の', p), ruby, rb, mkTxt('下人', rb),
+            rp1, mkTxt('（', rp1), rt, mkTxt('げにん', rt), rp2, mkTxt('）', rp2), mkTxt('が', p)
+        ];
+        f.document.createTreeWalker = () => {
+            let idx = -1;
+            return { nextNode: () => (++idx < nodes.length ? nodes[idx] : null) };
+        };
+        const tr = mkEl('TR', null, { display: 'table-row' });
+        const td1 = mkEl('TD', tr, { display: 'table-cell' });
+        const td2 = mkEl('TD', tr, { display: 'table-cell' });
+        const tblNodes = [td1, mkTxt('税率', td1), td2, mkTxt('5％', td2)];
+        const ctxWindow = f.reader;
+        const range = { commonAncestorContainer: p, startContainer: p, endContainer: p, startOffset: 0, endOffset: 10, intersectsNode: () => true };
+        assert.equal(ctxWindow.extractSelectionRangeText(range), '一人の下人が', '<ruby>通常選択でrt/rpを二重読みしない');
+        f.document.createTreeWalker = () => {
+            let idx = -1;
+            return { nextNode: () => (++idx < tblNodes.length ? tblNodes[idx] : null) };
+        };
+        const tblRange = { commonAncestorContainer: tr, startContainer: tr, endContainer: tr, startOffset: 0, endOffset: 2, intersectsNode: () => true };
+        assert.equal(ctxWindow.extractSelectionRangeText(tblRange), '税率\n5％', '表セルの通常選択でセル間に改行境界を保つ');
+        const pEn = mkEl('P', null, { display: 'block' });
+        const s1 = mkEl('SPAN', pEn);
+        const s2 = mkEl('SPAN', pEn);
+        const enNodes = [mkTxt('   ', pEn), s1, mkTxt('Hello', s1), mkTxt(' ', pEn), s2, mkTxt('world', s2)];
+        f.document.createTreeWalker = () => {
+            let idx = -1;
+            return { nextNode: () => (++idx < enNodes.length ? enNodes[idx] : null) };
+        };
+        const enRange = { commonAncestorContainer: pEn, startContainer: pEn, endContainer: pEn, startOffset: 0, endOffset: 3, intersectsNode: () => true };
+        assert.equal(ctxWindow.extractSelectionRangeText(enRange), 'Hello world', 'インライン要素間の空白ノードを保持しつつ行頭インデントは除去する');
+    }
     console.log('selection reading across frames: PASSED');
 })().catch((error) => { console.error(error); process.exitCode = 1; });

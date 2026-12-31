@@ -721,6 +721,27 @@ async function recognizeWithOrientation(sourceCanvas, workerProvider) {
         const table = await recognizeOcrGrid(grid, grayscale, worker);
         if (table) return table;
     }
+    // 既存の特化表検出器が対象外とした汎用表・色背景混在表・複数カラム・点線リーダー目次は
+    // 一次全文認識の前に構造化バッチ認識を試行し、混線防止と高速化を両立する。
+    // 図解(diagram)は既存の findOcrIllustrationLayout を優先して既存38件の契約を守り、
+    // 既存側が非該当の図解だけを後段で拾う。
+    let universalLayout = null;
+    if (typeof findUniversalOcrLayout === "function") {
+        try {
+            universalLayout = findUniversalOcrLayout(sourceCanvas);
+        } catch {
+            universalLayout = null;
+        }
+    }
+    if (universalLayout && universalLayout.kind !== "diagram") {
+        try {
+            const worker = await workerProvider("jpn");
+            const structured = await recognizeUniversalOcrLayout(universalLayout, sourceCanvas, worker);
+            if (structured) return structured;
+        } catch {
+            // 構造化認識に失敗しても従来の標準経路へ安全にフォールバックする
+        }
+    }
     let grayCanvas = paddedInput.canvas;
     // 認識入力の座標系で「元の画像端」がどこにあるか（各辺に足した余白。局所再確認で
     // 端の欠けセルを除く基準と、二値化版へ同じ余白を付けるのに使う）
@@ -728,7 +749,8 @@ async function recognizeWithOrientation(sourceCanvas, workerProvider) {
     const sourceArea = sourceCanvas.width * sourceCanvas.height;
 
     const detected = detectTextOrientation(sourceCanvas);
-    let orientation = detected.orientation;
+    const forceHorizontalStrip = sourceCanvas.width >= sourceCanvas.height * 2.8 && sourceCanvas.height <= 140;
+    let orientation = forceHorizontalStrip ? "horizontal" : detected.orientation;
     // 縦書き寄りと画素統計が判断した入力に限り、本文列と直交する細い帯（書籍の柱・
     // ページ番号）を認識前に背景で塗る。縦書きモデルは柱を列ごとに切り刻んで各列の
     // 先頭へ無意味な断片として出力し、それが読み上げられてしまう
@@ -748,7 +770,7 @@ async function recognizeWithOrientation(sourceCanvas, workerProvider) {
     }
     let resolvedFullData = null;
     let resolvedFullMs = 0;
-    if (!detected.confident) {
+    if (!detected.confident && !forceHorizontalStrip) {
         // 精錬を許す面積（120万px）までは局所パッチの偏りを避けるため全体を比較する。
         // それを超える全画面級は CPU・メモリ回帰を避け、小領域比較を維持する。
         const compareFull = sourceArea <= OCR_ORIENTATION_FULL_COMPARE_MAX_AREA;
@@ -804,17 +826,41 @@ async function recognizeWithOrientation(sourceCanvas, workerProvider) {
         ? resolvedFullMs
         : Math.max(1, Date.now() - startedAt);
 
+    let allowUniversalDiagram = universalLayout?.kind === "diagram";
     try {
         const layout = findOcrIllustrationLayout(sourceCanvas);
-        if (layout) {
+        // 既存側が無文字イラスト(drawing)と判定した場合、または色ボックス群が多数並ぶ階層図で
+        // 既存側がパネル/吹き出しを持たない場合は汎用レイアウト解析へ譲る。
+        const preferUniversalDiagram = universalLayout?.kind === "diagram"
+            && (layout?.drawing || (universalLayout.colorBoxCount >= 4 && !layout?.panels?.length && !layout?.callouts));
+        if (layout && !preferUniversalDiagram) {
             const worker = primaryLang === "jpn" ? primaryWorker : await workerProvider("jpn");
             const illustrated = await recognizeOcrIllustration(layout, grayscale, primary.data, worker,
                 createIllustrationBudget(), inputInsets);
-            if (illustrated) return illustrated;
+            // 既存イラスト解析がパネル以外の図解で多数の検出ノードの大半を読み落とした場合だけ汎用側へ譲る。
+            // （色帯1個＋アイコン線画のような図版パネルは layout.panels を持つため既存正解を絶対に棄却しない）
+            const sparseHit = illustrated && universalLayout?.kind === "diagram"
+                && !layout.panels?.length
+                && ((universalLayout.colorBoxCount || 0) >= 6 || universalLayout.boxes.length >= 8)
+                && illustrated.text.replace(/\s/g, "").length < Math.max(universalLayout.colorBoxCount || 0, universalLayout.boxes.length) * 4;
+            if (illustrated && !sparseHit) return illustrated;
+            if (layout.panels?.length && !sparseHit && (universalLayout?.colorBoxCount || 0) < 6) {
+                allowUniversalDiagram = false;
+            }
         }
     } catch {
         // The measured primary pass still sets the legacy refinement budget
         // when a diagram or one of its text crops cannot be confirmed.
+    }
+    if (allowUniversalDiagram) {
+        try {
+            const worker = primaryLang === "jpn" ? primaryWorker : await workerProvider("jpn");
+            const diagrammed = await recognizeUniversalOcrLayout(
+                universalLayout, sourceCanvas, worker, createIllustrationBudget());
+            if (diagrammed) return diagrammed;
+        } catch {
+            // 図解の構造化認識に失敗した場合は従来の標準経路へ安全にフォールバックする
+        }
     }
     const refinable = sourceArea <= OCR_REFINE_MAX_AREA;
     let refinesLeft = refinable
@@ -943,7 +989,8 @@ async function recognizeWithOrientation(sourceCanvas, workerProvider) {
     }
 
     // それでも明らかに低品質なときだけ、もう一方の組版方向も試す
-    if (best.confidence < OCR_CONFIDENCE_ACCEPT) {
+    // ただし極端な横長帯状領域（複数吹き出し横並び等）は縦書き誤反転を防ぐため除外する。
+    if (best.confidence < OCR_CONFIDENCE_ACCEPT && !forceHorizontalStrip) {
         const secondaryLang = primaryLang === "jpn" ? "jpn_vert" : "jpn";
         const resolvedSecondary = resolvedFullData?.[secondaryLang];
         const secondaryData = resolvedSecondary || (await (async () => {
@@ -1140,6 +1187,22 @@ async function recognizeWithOrientation(sourceCanvas, workerProvider) {
     if (localReplacements.length && best === primary.data && bestOrientation === "vertical") {
         applyVerticalGlyphRescanReplacements(localReplacements);
         text = buildTextFromBlocks(best.blocks, bestOrientation, bestGlyphSize);
+    }
+
+    // 縦書き中の90度時計回り回転英数字（例: Python 3.14 等）を、並行局所漢字確認の合流後に
+    // 安全に反時計回り90度回転して横書きモデルで局所復元する。
+    if (bestOrientation === "vertical" && best.blocks
+        && typeof refineVerticalRotatedLatin === "function" && canRefine()) {
+        try {
+            const bestScale = best === primary.data ? 1 : 2;
+            const rotReplaced = await refineVerticalRotatedLatin(
+                sourceCanvas, best.blocks, inputInsets, workerProvider, bestScale);
+            if (rotReplaced > 0) {
+                text = buildTextFromBlocks(best.blocks, bestOrientation, bestGlyphSize);
+            }
+        } catch {
+            // 局所回転復元の失敗は確定済みテキストへ影響させない
+        }
     }
 
     if (verticalVariants?.length && canRefine()) {
